@@ -1,7 +1,7 @@
 {
   "name": "dsh-pool-fence",
-  "version": "1.0.0",
-  "description": "DSH 双池模型分派与智能体协作插件：性能/平衡/经济三种策略，经济主任模式由主模型规划、执行池干活验收。内置双池编队图并适配 FORM 主题。",
+  "version": "1.0.1",
+  "description": "主模型规划与派单，执行池干活、测试与最终验收；性能/平衡/经济三策略，内置编队图并适配 FORM 主题。",
   "type": "module",
   "license": "MIT",
   "engines": {

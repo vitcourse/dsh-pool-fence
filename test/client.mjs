@@ -26,6 +26,8 @@ export async function run() {
     window: { __ModuleLoader__: { load(data) { descriptor = data } } },
     fetch: fakeFetch, setTimeout: () => 0, clearTimeout: () => {},
   })
+  const rawSrc = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  assert.ok(rawSrc.startsWith('window.__ModuleLoader__.load('), 'client module must register at top level without wrapper statements outside load()')
   const id = 'dsh-pool-fence', menu = 'conversation.input.model.options'
   assert.equal(descriptor.id, id)
   const a = { provider: 'first', model: 'same' }, b = { provider: 'second', model: 'same' }

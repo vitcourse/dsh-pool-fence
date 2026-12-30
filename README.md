@@ -1,6 +1,6 @@
 # 双池智能协作 · dsh-pool-fence
 
-**v1.0** · 面向 DeepSeek Harness（DSH Desktop `0.4.0-rc.1`）的一体化模型分池、智能体协作与任务编队插件。
+**v1.0.1** · 面向 DeepSeek Harness（DSH Desktop `0.4.0-rc.1`）的一体化模型分池、智能体协作与任务编队插件。
 
 按任务类型与选模策略把活分给**高级池**和**执行池**。其中「经济优先」是一套硬核的**主任模式**：主模型只负责开局拆解、定方案、派单和转呈结论，写代码、跑命令、测试、截图、返工以及**最终验收**全部交给执行池小模型。插件同时内置「双池编队」视图，并深度适配 FORM 的方正硬朗风格。
 
@@ -102,9 +102,9 @@
 
 ### 安装步骤
 
-1. 在 GitHub Releases 下载 `dsh-pool-fence-1.0.0.tgz`。
+1. 在 GitHub Releases 下载 `dsh-pool-fence-1.0.1.tgz`。
 2. 打开 DSH「插件」→「添加插件」→「安装第三方插件」。
-3. 输入 `dsh-pool-fence-1.0.0.tgz` 的本地绝对路径，点击「安装」，核对包名为 `dsh-pool-fence` 后点「立即启用」。
+3. 输入 `dsh-pool-fence-1.0.1.tgz` 的本地绝对路径，点击「安装」，核对包名为 `dsh-pool-fence` 后点「立即启用」。
 4. 不需要也不建议同时安装旧的 `dsh-pool-fleet` 或更早的独立「双池委派」包。若从两个旧插件迁移：先在管理器移除旧「双池委派」与独立「双池编队」，再安装本包。不要卸载「上下文 (dsh-context)」或 FORM。
 
 ### 从源码打包
@@ -116,7 +116,7 @@
 ```bash
 mkdir -p .pack/package
 cp -r index.js host.js minimal.js policy.js client.js contract.js resilience.js dispatch.js control.js cordis.patch.yml icon.svg README.md LICENSE package.json locale docs test .pack/package/
-tar -czf dsh-pool-fence-1.0.0.tgz -C .pack package
+tar -czf dsh-pool-fence-1.0.1.tgz -C .pack package
 ```
 
 ## 执行工单与验收示例
@@ -172,6 +172,11 @@ tar -czf dsh-pool-fence-1.0.0.tgz -C .pack package
 | `integrity` | 布尔 / `true` | 交接约束核对：向下传递 `【必保】`、`【验收】`、`【原样】`，回报核对原样值和带单位数值 |
 | `stallMinutes` | 枚举字符串 / `5` | 子任务无进展预警阈值（可选 `3` / `5` / `10` / `20` 分钟） |
 | `abortStalled` | 布尔 / `false` | 超时中断请求（只中断无输出、无工具执行且非等待审批/下级的挂起请求） |
+
+## 更新记录
+
+- **v1.0.1**：修复客户端 `client.js` 模块包装中样式常量位于 `__ModuleLoader__.load` 外层导致沙箱加载不注册（插件界面不显示）的问题；内容与 v1.0 功能一致。
+- **v1.0**：首个正式版。
 
 ## 已知边界与注意事项
 

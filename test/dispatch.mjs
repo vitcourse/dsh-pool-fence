@@ -60,9 +60,13 @@ export function run(){
   const vd=classify(verifyExample,'economy');expect(vd.kind,'最终验收');expect(vd.tier,'low');assert.ok(vd.steps.length>=2)
   for(const bad of [verifyExample.replace('只读核对，禁止修改任何交付物；可运行只读测试和截图，临时结果写临时目录','直接修改交付物'),verifyExample.replaceAll('验收结论','结论'),verifyExample.replace(/【要求】.*\n/,'【要求】\n直接修改所有交付物\n'),verifyExample.replace(/【要求】.*\n/,'')])expect(!!classify(bad,'economy').problem,true)
   const deleg=(name,route,prompt=ordered,effort='max')=>dispatchGuard({agent,name,arguments:{...route,prompt,...(effort===undefined?{}:{reasoning_effort:effort})}},pools,'auto',true,'economy')
+  // Economy dispatch no longer demands a caller-written reasoning_effort; the host pre-execute
+  // hook fills the target model's highest supported effort (or omits it when unsupported).
   expect(deleg('subagent',lo),undefined);expect(!!deleg('subagent',hi),true);expect(!!deleg('subagent_fork',{}),true)
   expect(deleg('subagent',lo,verifyExample),undefined)
-  expect(!!deleg('subagent',lo,ordered,'high'),true);expect(!!deleg('subagent',lo,ordered,null),true);expect(!!deleg('subagent',lo,ordered,''),true)
+  expect(deleg('subagent',lo,ordered),undefined)
+  expect(deleg('subagent',lo,ordered,'high'),undefined)
+  expect(deleg('subagent',lo,ordered,''),undefined)
   for(const mode of ['auto','chain','high','low']){
     expect(effectiveMode(mode,true,'economy'),'economy');expect(effectiveMode(mode,false,'economy'),mode)
     expect(effectiveMode(mode,true,'balanced'),mode);expect(effectiveMode(mode,true,'performance'),mode)

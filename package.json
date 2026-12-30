@@ -1,7 +1,7 @@
 {
   "name": "dsh-pool-fence",
-  "version": "1.0.1",
-  "description": "主模型规划与派单，执行池干活、测试与最终验收；性能/平衡/经济三策略，内置编队图并适配 FORM 主题。",
+  "version": "1.0.2",
+  "description": "主模型规划与派单，执行池干活、测试与最终验收；按模型自动最高思考档位，额度耗尽自动接力；性能/平衡/经济三策略，内置编队图并适配 FORM 主题。",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -31,7 +31,9 @@
     "contract.js",
     "resilience.js",
     "dispatch.js",
-    "control.js"
+    "control.js",
+    "effort.js",
+    "relay.js"
   ],
   "dsh": {
     "bundle": {

@@ -69,3 +69,94 @@ export async function run(){
   for (const o of [{ok:true,economy:true},{economy:true,high:true},{economy:true,legacy:true},{ok:true},{ok:true,high:true},{usage:{inputTokens:8}},{limit:true},{tool:true},{text:true},{pause:true},{none:true},{external:true},{fixed:true},{cancel:true},{stop:true},{disable:true},{badRoute:true},{slow:true},{slow:true,abort:true},{slow:true,abort:true,pause:true},{slow:true,abort:true,text:true},{slow:true,abort:true,tool:true}])await scenario(o)
   return {scenarios:tests,realModelCalls:0}
 }
+
+
+// ---------------------------------------------------------------------------
+// Mid-work quota exhaustion: relay a fresh same-pool child instead of stalling.
+// ---------------------------------------------------------------------------
+export async function runRelay(){
+  const a={provider:"workbuddy",model:"kimi-k3.2-flash"}, b={provider:"workbuddy",model:"deepseek-v4.1-flash"}, c={provider:"openai-codex",model:"gpt-6.3-astra"}
+  const d={provider:"qoder",model:"bare"}
+  const pool=compile({low:[a,b,d],high:[c]})
+  const val=x=>({get:()=>x})
+  const q402={status:402,code:"PI_AI_ERROR",message:"402: {\"message\":\"workbuddy 上游失败：积分已耗尽（http 429）（code 14018）。…额度已用尽…\"}"}
+  let tests=0, asserts=0
+  const ok=(v,m)=>{assert.ok(v,m);asserts++}
+  const eq=(x,y,m)=>{assert.equal(x,y,m);asserts++}
+
+  async function scenario(opt={}){
+    const cfg={strategy:val(opt.economy===false?'balanced':'economy'),adaptive:val(true),failover:val(opt.failover!==false),integrity:val(true),stallMinutes:val('5'),abortStalled:val(false),mode:val('auto'),economyHigh:val(''),economyLow:val('')}
+    const agents=new Map(), starts=[], log=[], events={}, cleanup=[], relayHooks=[]
+    let on=true, selected=opt.high?c:a
+    const parent={id:'lead',status:'running',steer:m=>log.push(m),followup:m=>log.push(m),session:{header:{id:'lead'},ownEvents:()=>opt.parentEvents||[]}}
+    const childEvents=[{type:'subagent/descriptor',data:{provider:'spawn',mode:'continuable',label:'Render scene'}},{type:'model/selection',data:selected}]
+    if(opt.work!==false){
+      childEvents.push({type:'turn/start',data:{}},{type:'step/start',data:{step:1}},{type:'tool/call',data:{name:'write',arguments:JSON.stringify({file_path:'src/world.js'})}},{type:'assistant/message',data:{message:{content:[{type:'text',text:'几何体已写完，准备做光照'}]}}},{type:'step/start',data:{step:2}})
+    }
+    const agent={id:'child',status:'running',session:{header:{id:'child',origin:'subagent',delegationDepth:1,parentSession:'lead'},ownEvents:()=>childEvents},model:{current:()=>selected},inbox:{nextTurn:[],nextStep:[]},followup:m=>log.push(m)}
+    agents.set(parent.id,parent);agents.set(agent.id,agent)
+    let names='renderer'
+    const ctx={
+      agents:{get:id=>agents.get(id)},
+      subagents:{
+        rootOf:()=>parent, namesOf:()=>('namesOf' in opt?opt.namesOf:{self:'renderer'}), resolveMaxDepth:()=>2, capacityOf:()=>({running:1,limit:8}),
+        async startActivation(spec){
+          if(opt.startFails)throw Error('ACTIVATION_LIMIT_REACHED')
+          starts.push(spec)
+          const newId='child-relay-1'
+          const newAgent={id:newId,status:'running',session:{header:{id:newId,origin:'subagent',delegationDepth:1,parentSession:'lead'},ownEvents:()=>[{type:'user/message',data:{source:{kind:'agent-message',senderSessionId:'lead'},content:[{type:'text',text:spec.prompt[0].text}]}}]},model:{current:()=>spec.agentOptions},inbox:{nextTurn:[],nextStep:[]},followup:()=>{}}
+          agents.set(newId,newAgent)
+          if(opt.emitStart)events['subagent/start']({id:newId,local:true,parentSessionId:'lead',provider:'spawn',runId:'r2'})
+          return {childId:newId,name:spec.name||'relay'}
+        },
+        async selectModel(){throw Error('must not swap model on a dirty child')},
+      },
+      get:name=>name==='subagentModelSelection'?{allowedRoutes:()=>opt.allowed||[a,b,c,d]}:undefined,
+      systemPrompt:{context:e=>{},getContextOrder:()=>100},on:(k,v)=>events[k]=v,effect:f=>cleanup.push(f()),
+    }
+    const mod=mountRecovery(ctx,{config:cfg,applies:()=>on,readPools:()=>pool,native:{maxDepth:()=>2},sync:()=>{},now:()=>1_000,resolveEffort:async(provider,model)=>({state:'ok',effort:provider==='workbuddy'&&model==='kimi-k3.2-flash'?'max':provider==='workbuddy'?'max':provider==='qoder'?null:'max'}),onRelayStart:h=>relayHooks.push(h)})
+    const emit=(name,payload)=>events[name]({agent,...payload})
+    const send=(type,data={},who=agent)=>events['session/event'](who.session,{type,data})
+    emit('subagent/start',{id:'child',local:true,parentSessionId:'lead',provider:'spawn',runId:'r1'})
+    const prompt=(opt.economy===false?'':'')+'【难度】复杂\n【类型】模块开发\n【依据】接口已定\n【目标】实现场景模块\n【输入】规格\n【边界】只写 src/world.js\n【交付】可运行模块\n【要求】1. 实现几何体\n2. 加入光照与动画\n【检查】node --check 通过'+(opt.fixed?'【固定模型】':'')+(opt.depthMarker?'\n【双池接力 · 第3棒】':'')
+    send('user/message',{content:[{type:'text',text:prompt}],source:{kind:'agent-message',senderSessionId:'lead'}})
+    send('request/header')
+    const ctrl=new AbortController()
+    const p={agent,turn:1,step:2,reason:{kind:'error',failure:q402},signal:ctrl.signal,config:selected,usage:opt.usage||{inputTokens:40000,outputTokens:2000}}
+    events['agent/request-finish'](p,async()=>undefined)
+    if(opt.economy===false||opt.fixed||opt.failover===false||opt.depthMarker)await new Promise(r=>setTimeout(r,10))
+    send('turn/end',{turn:1,reason:{kind:'error',error:q402}})
+    emit('subagent/end',{id:'child',runId:'r1',stopReason:'error'})
+    agent.status='idle';emit('agent/status',{status:'idle'})
+    await mod.flush()
+    tests++
+    const spec=starts.at(-1)
+    if(opt.expectRelay){
+      ok(starts.length===1,'expected one relay activation, got '+starts.length)
+      eq(spec.provider,'spawn'); eq(spec.parent,parent); eq(spec.agentOptions.provider,b.provider); eq(spec.agentOptions.model,b.model); eq(spec.agentOptions.reasoningEffort,'max')
+      ok(/^[a-z][a-z0-9-]{0,31}$/.test(spec.name)); ok(spec.name.endsWith('-r1')||spec.name.endsWith('-r2'))
+      eq(spec.delivery,'parent')
+      const text=spec.prompt[0].text
+      ok(text.startsWith('【双池接力 · 第1棒】')); ok(text.includes('src/world.js')); ok(text.includes('几何体已写完')); ok(text.includes('=== 原工单开始 ===')); ok(text.includes('【检查】node --check 通过'))
+      ok(log.length>=1 && log[0].source.kind==='dsh-pool-relay'); ok(/不要重派原工单/.test(log[0].content[0].text)); ok(/deepseek-v4.1-flash/.test(log[0].content[0].text))
+      eq(mod.relays.length,1); eq(relayHooks.length,1); eq(relayHooks[0].oldId,'child'); eq(relayHooks[0].newId,'child-relay-1'); eq(relayHooks[0].depth,1)
+      // The exhausted route is cooled for the same pool, so a repeat dispatch is refused.
+      ok(mod.cooling(parent,a),'exhausted route must cool')
+    } else if(opt.expectNoStart){
+      eq(starts.length,0,'no relay should start'); eq(mod.relays.length,0)
+      if(opt.expectBlockNotice)ok(log.some(m=>m.source?.kind==='dsh-pool-relay'&&/未能自动拉起|最大接力|无可用/.test(m.content[0].text)))
+    }
+    cleanup.forEach(f=>{try{f()}catch{}})
+    return {starts:starts.length,log:log.length}
+  }
+
+  await scenario({expectRelay:true,emitStart:true})
+  await scenario({expectRelay:true,namesOf:null})           // no namesOf -> falls back to agent id
+  await scenario({expectNoStart:true,fixed:true})            // locked model: never relay
+  await scenario({expectNoStart:true,failover:false})         // failover disabled
+  await scenario({expectNoStart:true,depthMarker:true,expectBlockNotice:true}) // already at MAX_RELAYS
+  await scenario({expectNoStart:true,work:false})             // zero-output first step: old same-child path only
+  await scenario({expectNoStart:true,allowed:[a,c],expectBlockNotice:false}) // no other same-pool authorized route
+  await scenario({expectNoStart:true,startFails:true,expectBlockNotice:true}) // startActivation fails -> notice, no throw
+  return {relayScenarios:tests,asserts,realModelCalls:0}
+}

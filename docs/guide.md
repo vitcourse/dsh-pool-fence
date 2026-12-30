@@ -98,9 +98,15 @@
 
 主会话只保留：`subagent`、`list_subagent_models`、`wait_agent`、`interrupt_agent`、`timeline_*`、`ask_user_question`、`present` 等规划、派单、停止与转呈工具。**`read`、`read_image`、`glob`、`grep` 以及写文件、编辑、补丁、PowerShell/Bash、终端、网页检索、技能加载和 `run_code` / `cua_run_code` 在主会话中全部隐藏并拦截。** 主模型若尝试自己检查或干活，系统会退回并引导它派执行工单。
 
-### 执行池子代理强制最大思考强度
+### 执行池子代理自动使用最高思考档位
 
-经济模式下，主会话每次 `subagent` 派单都必须显式携带 `reasoning_effort: "max"`（与 `provider`、`model` 同层）；省略、写 `high` 或其他档位会被插件拒绝并提示修正。原生子代理启动时会在 `agentOptions.reasoningEffort` 收到 `max`，执行池默认的 `high` 不再生效。当前执行池已授权的 `deepseek-account/deepseek-flash`、`workbuddy/kimi-k3.2-flash`、`workbuddy/deepseek-v4.1-flash`、`workbuddy-global/deepseek-v4.1-flash` 均支持 `max`。
+经济模式下，主会话派执行池只需写 `provider`、`model`、`description`、`prompt`，不需要自己填写 `reasoning_effort`。插件在 `tools/pre-execute` 阶段通过 `llm.resolveModelInfo(provider, model)` 读取目标模型真实支持的思考档位列表，按 `minimal < low < medium < high < xhigh < max` 取最高档填入 `args.reasoning_effort`，原生子代理启动时在 `agentOptions.reasoningEffort` 收到该档位。
+
+- 支持 `max` 的模型（如 `deepseek-account/deepseek-flash`、`workbuddy/kimi-k3.2-flash`、`workbuddy/deepseek-v4.1-flash`）自动用 `max`。
+- 最高只到 `high` 的模型自动用 `high`，不会因为写死 `max` 启动失败。
+- 没有思考档位元数据或声明不支持的模型（如部分 Qoder 路由）**不传 `reasoning_effort`**，让模型使用自己的默认行为。
+- 主模型如果自己写了较低档位，会被插件改成最高档；如果写了不支持的 `max`，会被替换为该模型实际支持的最高档或删除。
+- 非经济模式不改写调用者的 `reasoning_effort`。
 
 ### 降低主模型轮询与上下文开销
 
@@ -150,11 +156,16 @@
 
 这些开关只作用于已勾选双池的会话树；设置在左侧「双池智能协作 → 协作保护」即时保存。
 
-### 额度不足与同池切换
+### 额度不足与同池切换 / 中途接力
 
-默认开启。对新建的本地原生 spawn 委派，只有首步遇到明确的额度拒绝（如 HTTP 402、明确的余额不足或 insufficient_quota），且没有输出、工具、下级、排队消息或已报告用量时，才会优先选择有效同池首选，否则按配置顺序选其他已授权且未冷却的路由。原生子代理服务以直接上级权限确认选模。在原子会话保留失败记录，确认原轮以额度错误结束后，最多唤醒一次继续处理，**可能切换服务商，并对备用请求计费**。不建立新子会话，不预查余额。需要锁定渠道时在派单中写【固定模型】，或关闭此开关。
+默认开启。额度拒绝（HTTP 402、明确的余额不足、`insufficient_quota`/`hard_credit`/“积分已耗尽/额度已用尽”等）按子代理是否已有产出分两种自动恢复方式：
 
-耗尽的路由在本次运行的同一主会话内冷却 5 分钟。无其他授权路由、候选不可用或安全检查不通过时不自动续跑。普通限速 429、网络超时、审批、执行失败、主会话、Fork、外部模型、旧会话续聊均不属于自动换模范围。模型渠道自身重试及人工操作不在此上限内。
+1. **首步零产出**（没有输出、工具、下级、排队消息或已报告用量）：优先选择有效同池首选，否则按配置顺序选其他已授权且未冷却的路由，用 `subagents.selectModel` 切换原代理的模型后继续同一工单（最多一次），**可能切换服务商，并对备用请求计费**。
+2. **中途已产出后耗尽**（写过文件、跑过工具、发过输出）：原代理保留失败记录并正常结算，插件在同池内选择另一条已授权且未冷却的路由，通过 `subagents.startActivation` **拉起一个新的接力子代理**继续原工单——最多 3 棒（`【双池接力 · 第N棒】`）。接力工单包含原工单全文、上一棒步数与工具调用数、已触及文件清单、上一棒最后的文字说明、中断原因与路由；插件同时向上级发一条 `dsh-pool-relay` 通知，说明已自动接力、不要重派原工单。若接力的最终验收子代理再次耗尽，验收身份会转移到新子代理，`present` 门禁仍以其最终【验收结论】为准。
+
+两种方式都不预查余额；需要锁定渠道时在派单中写【固定模型】，或关闭此开关。
+
+耗尽的路由在本次运行的同一主会话内冷却 5 分钟。无其他授权路由、候选不可用或安全检查不通过时不自动接力，并通知上级报告阻塞。普通限速 429、网络超时、审批、执行失败、主会话、Fork、外部模型、旧会话续聊均不属于自动恢复范围。模型渠道自身重试及人工操作不在此上限内。
 
 ### 长时间无进展
 

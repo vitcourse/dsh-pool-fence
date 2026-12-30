@@ -972,7 +972,7 @@ window.__ModuleLoader__.load({
             h('div',{className:'pf-rules'},
               h('div',null,h('b',null,directPlan?'主模型 · 负责人':'高级池'),h('span',null,directPlan?plan.lead:plan.high)),
               h('div',null,h('b',null,directPlan?'执行池 · 按工单执行':'执行池 · 仅限简单、可验收'),h('span',null,plan.low))),
-            h('div',{className:'pf-caption pf-muted'},directPlan?'主任模式：主模型只做初始计划和派单，不读文件、不看截图、不运行命令；最终验收也由执行池小模型独立完成（禁写改/跑命令）。子代理强制 reasoning_effort=max。收到【验收结论】通过后才能交付，不通过则派返工再验收。主模型不轮询 list_agents，wait_agent 需长等待。主模型可用 interrupt_agent 停止子代理；对话标题栏有「停止全部」按钮。':'中等、复杂或待定任务不会降级。清单核对只做逐项比对，最终判断留在上级。'+(mode==='chain'?'3 档下主会话不直派执行池。':'')),
+            h('div',{className:'pf-caption pf-muted'},directPlan?'主任模式：主模型只做初始计划和派单，不读文件、不看截图、不运行命令；最终验收也由执行池小模型独立完成（禁写改/跑命令）。子代理自动使用目标模型支持的最高思考档位（如 max/high，不支持则不传）。子代理中途额度耗尽时自动在同池拉起接力子代理（最多 3 棒）续接原工单。收到【验收结论】通过后才能交付，不通过则派返工再验收。主模型不轮询 list_agents，wait_agent 需长等待。主模型可用 interrupt_agent 停止子代理；对话标题栏有「停止全部」按钮。':'中等、复杂或待定任务不会降级。清单核对只做逐项比对，最终判断留在上级。'+(mode==='chain'?'3 档下主会话不直派执行池。':'')),
             h('details',{className:'pf-routebox'},h('summary',null,plan.label+' · 池内首选模型（可选）'),
               h('div',{className:'pf-routegrid'},!directPlan && routeChoice('high','高级池首选'),routeChoice('low','执行池首选')),
               h('div',{className:'pf-muted'},draft?'先保存或放弃分组修改，再选择首选模型。':directPlan?'经济优先只用已分组且已授权的执行池模型，无可用路由时报告阻塞。原高级池首选不参与。':'每种偏好独立保存，仅列已分组且已获原生授权的模型。未指定或冷却时按任务选择。'))),

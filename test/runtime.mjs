@@ -19,6 +19,20 @@ export async function run(requireDSH = createRequire(import.meta.url)) {
   const low = { provider: 'deepseek-account', model: 'deepseek-flash' }
   const kimi = { provider: 'workbuddy', model: 'kimi-k3.2-flash' }
   const unapproved = { provider: 'workbuddy', model: 'deepseek-v4.1-flash' }
+  const capped = { provider: 'qoder', model: 'capped-high' }   // supports only up to high
+  const bare = { provider: 'qoder', model: 'bare-none' }       // declares no reasoning metadata
+  const efforts = {
+    'workbuddy\0kimi-k3.2-flash': ['low','medium','high','xhigh','max'],
+    'deepseek-account\0deepseek-flash': ['off','high','max'],
+    'openai-codex\0gpt-6.3-astra': ['off','high','max'],
+    'qoder\0capped-high': ['low','high'],
+  }
+  const llm = {
+    async resolveModelInfo(provider, model) {
+      const list = efforts[provider + '\0' + model]
+      return list ? { provider, id: model, name: model, reasoning: { efforts: list.map(id => ({ id, name: id })), defaultEffort: list[0] } } : { provider, id: model, name: model }
+    },
+  }
   const ctx = new Context()
   const agents = [], starts = [], sections = []
   const providers = new Map()
@@ -33,6 +47,7 @@ export async function run(requireDSH = createRequire(import.meta.url)) {
   try {
     ctx.provide('agents', { list: () => agents.slice(), get: id => agents.find(a => a.session.header.id === id) })
     ctx.provide('systemPrompt', { section(s) { sections.push(s); return noop }, tools: () => noop, getSectionOrder: () => 2800, getContextOrder: () => 200, context: () => noop })
+    ctx.provide('llm', llm)
     ctx.provide('subagents', {
       rootOf(agent) {
         if (notResident.has(agent)) throw Error('Not admitted')
@@ -44,7 +59,7 @@ export async function run(requireDSH = createRequire(import.meta.url)) {
     })
     ctx.plugin(ToolsService)
     ctx.plugin(registry)
-    ctx.plugin(modelSettings, { enabled: true, allowedModels: [low, kimi, high], defaultModel: low })
+    ctx.plugin(modelSettings, { enabled: true, allowedModels: [low, kimi, high, capped, bare], defaultModel: low })
     ctx.plugin(delegation, { provider: 'spawn', toolName: 'subagent', modelSelection: true, modelDiscovery: true })
     ctx.plugin(delegation, { provider: 'fork', toolName: 'subagent_fork' })
     ctx.plugin(delegation, { provider: 'codex', toolName: 'subagent_codex', maxDepth: 'provider-managed' })
@@ -198,15 +213,19 @@ export async function run(requireDSH = createRequire(import.meta.url)) {
     const reqBlock=["【难度】复杂","【类型】模块开发","【依据】接口与文件边界已定","【目标】实现城堡几何模块","【输入】规格文档 spec.md 和挂载点","【边界】只写 world.js，不改其他文件","【交付】完整的 world.js 与自测报告","【要求】","1. 按规格实现主楼、四座圆塔和六个卫星岛的几何与材质","2. 提供 buildWorld 导出并处理阴影和雾效","3. 用 node 语法检查并核对导出可调用","【检查】node --check 通过且导出可导入"].join("\n")
     for(const [i,prompt] of [reqBlock,complexWorld,mediumUi,review,rework].entries()) {
       const target=i%2?low:kimi
-      await check(root,"subagent",explicit(target,prompt),false)
-      await check(root,"subagent",{...target,prompt,reasoning_effort:"high"},false)
+      // No caller-written reasoning_effort needed: the plugin fills the model's highest supported effort.
+      await check(root,"subagent",explicit(target,prompt),true,"spawn")
+      assert.equal(starts.at(-1).agentOptions.model,target.model);assert.equal(starts.at(-1).agentOptions.reasoningEffort,"max")
+      // A caller guess below the top tier is replaced by the highest supported effort, never rejected.
+      await check(root,"subagent",{...target,prompt,reasoning_effort:"high"},true,"spawn")
+      assert.equal(starts.at(-1).agentOptions.reasoningEffort,"max")
       await check(root,"subagent",maxed(target,prompt),true,"spawn")
       assert.equal(starts.at(-1).parent,root);assert.equal(starts.at(-1).prompt[0].text,prompt)
       assert.equal(starts.at(-1).agentOptions.model,target.model);assert.equal(starts.at(-1).agentOptions.reasoningEffort,"max")
       for(const from of [worker,manager])await check(from,"subagent",explicit(low,prompt),false)
       await check(root,"subagent",explicit(high,prompt),false)
     }
-    assert.equal(starts.length-record,5)
+    assert.equal(starts.length-record,15)
     proof.push(["economy",starts.slice(record).map(()=>"L").join("")])
     // The root must not inspect or accept; a separate small-model verifier decides via 【验收结论】.
     await check(root,"subagent",maxed(low,verifyExample),true,"spawn")
@@ -232,6 +251,25 @@ export async function run(requireDSH = createRequire(import.meta.url)) {
     assert.equal(starts.at(-1).agentOptions.reasoningEffort,"max")
     await check(root,"subagent",maxed(low,ordered+"\n【固定模型】"),true,"spawn")
     await check(root,"subagent",explicit(high,ordered+"\n【固定模型】"),false)
+    // Models without a max tier must start: capped -> high, no reasoning metadata -> omit the field.
+    setPref('low',[low, kimi, capped, bare])
+    setPref('high',[high])
+    setPref('economyLow', '')
+    await check(root,"subagent",explicit(capped,ordered),true,"spawn")
+    assert.equal(starts.at(-1).agentOptions.reasoningEffort,"high")
+    await check(root,"subagent",{...capped,prompt:ordered,reasoning_effort:'max'},true,"spawn")
+    assert.equal(starts.at(-1).agentOptions.reasoningEffort,"high")
+    await check(root,"subagent",explicit(bare,ordered),true,"spawn")
+    assert.equal(starts.at(-1).agentOptions.reasoningEffort,undefined)
+    await check(root,"subagent",{...bare,prompt:ordered,reasoning_effort:'max'},true,"spawn")
+    assert.equal(starts.at(-1).agentOptions.reasoningEffort,undefined)
+    setPref('low',[low, kimi])
+    setPref('high',[high])
+    // Adaptive strategies never rewrite caller reasoning_effort.
+    setPref('strategy','balanced')
+    await check(root,"subagent",{...kimi,prompt:simple,reasoning_effort:'high'},true,"spawn")
+    assert.equal(starts.at(-1).agentOptions.reasoningEffort,'high')
+    setPref('strategy','economy')
 
     // Switching strategy restores hands-on tools immediately.
     setPref("strategy","balanced");assert.ok(visible(root).includes("write")&&visible(root).includes("pwsh"))

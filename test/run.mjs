@@ -7,6 +7,9 @@ results.fleet = await (await import('./fleet.mjs')).run()
 results.control = await (await import('./control.mjs')).run()
 results.dispatch = (await import('./dispatch.mjs')).run()
 results.recovery = await (await import('./recovery.mjs')).run()
+results.relay = await (await import('./recovery.mjs')).runRelay()
+results.effort = await (await import('./effort.mjs')).run()
+results.relayHelpers = await (await import('./relay.mjs')).run()
 if (process.argv[2]) {
   const { run } = await import('./runtime.mjs')
   const dsh = createRequire(process.argv[2])
@@ -14,5 +17,6 @@ if (process.argv[2]) {
   results.loop = await (await import('./loop.mjs')).run(dsh)
   results.minimal = await (await import('./minimal.mjs')).run(dsh)
   results.slots = await (await import('./slots.mjs')).run(dsh)
+  results.relayLive = await (await import('./relay-live.mjs')).run(dsh)
 }
 process.stdout.write(JSON.stringify(results, null, 2) + '\n')

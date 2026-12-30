@@ -2,6 +2,7 @@ import { adaptiveOn, strategyOf, fieldOf, classify } from './dispatch.js'
 import { randomUUID } from 'node:crypto'
 import { access, liveMode, routeKey, depthOf, roleOf, verifiedSwitch, SPAWN } from './policy.js'
 import { missingPins, returnCheck, taskOf, contentOf } from './contract.js'
+import { MAX_RELAYS, originalTask, relayDepth, progressDigest, buildRelayPrompt, relayName, relayNotice } from './relay.js'
 
 export function exhausted(f) {
   if (!f || [401,403,408,504].includes(f.status)) return false
@@ -9,7 +10,7 @@ export function exhausted(f) {
   const specific = /^(?:INSUFFICIENT_(?:QUOTA|BALANCE|CREDITS?)|QUOTA_EXHAUSTED|CREDIT_BALANCE_TOO_LOW|BILLING_HARD_LIMIT_REACHED|PAYMENT_REQUIRED)$/i
   if (specific.test(f.code)) return true
   if (![400,429].includes(f.status)) return false
-  return /insufficient[_ ](?:quota|balance|credits?)|quota[_ ]exhausted|exceeded your current quota|credit balance is too low|billing hard limit|余额不足|额度(?:不足|耗尽|已用完)/i.test(String(f.message).slice(0,900))
+  return /insufficient[_ ](?:quota|balance|credits?)|quota[_ ](?:exhausted|exceeded)|exceeded your current quota|credit balance is too low|billing hard limit|hard_credit|积分(?:已)?耗尽|余额不足|额度(?:不足|耗尽|已用完|已用尽|用尽)/i.test(String(f.message).slice(0,900))
 }
 
 function notice() {
@@ -19,8 +20,9 @@ function notice() {
 const fixed = s => /【固定模型】|\[固定模型\]|禁止换模|不得换模|禁止切换模型|不要换模型|只(?:能|允许)使用指定模型|no[ -]failover/i.test(s)
 const hasUsage = usage => [usage?.outputTokens,usage?.inputTokens,usage?.cacheReadTokens,usage?.cacheWriteTokens].some(x=>x>0)
 
-export function mountRecovery(ctx,{applies,config,readPools,native,sync,now=Date.now}) {
+export function mountRecovery(ctx,{applies,config,readPools,native,sync,now=Date.now,resolveEffort,onRelayStart,relayGraceMs=15000}) {
   const live = new Map(), cooldown = new WeakMap(), notes = new WeakMap(), tasks = new WeakMap()
+  const relays = new Set(), relayLog = []
   const escalated = new WeakSet()
   const lifetime = new AbortController()
   const isOn = () => config.failover.get() === true
@@ -28,6 +30,23 @@ export function mountRecovery(ctx,{applies,config,readPools,native,sync,now=Date
   const root = a => depthOf(a) === 0 ? a : ctx.subagents.rootOf(a)
   const get = id => ctx.agents.get(id)
   const enable = s => !lifetime.signal.aborted && get(s.agent.id)===s.agent && get(s.parent.id)===s.parent && applies(s.agent) && applies(s.parent)
+  const wakeParent = (parent, message) => { try { if (parent?.status === 'running' && typeof parent.steer === 'function') parent.steer(message); else parent?.followup?.(message) } catch { /* parent gone; relay child still settles natively */ } }
+  const ended = (s, ms) => s.ended ? Promise.resolve() : new Promise(resolve => { const timer = setTimeout(resolve, ms); timer.unref?.(); s.onEnd = () => { clearTimeout(timer); resolve() } })
+  async function effortFor(target, signal) {
+    if (typeof resolveEffort !== 'function') return undefined
+    try { const r = await resolveEffort(target.provider, target.model, signal); return r?.state === 'ok' && r.effort ? r.effort : undefined } catch { return undefined }
+  }
+  function childNames(parent) {
+    const set = new Set()
+    try { for (const e of parent?.session?.ownEvents?.() || []) if (e.type === 'subagent/catalog' && typeof e.data?.name === 'string') set.add(e.data.name) } catch {}
+    return set
+  }
+  function uniqueRelayName(parent, oldName, depth) {
+    const taken = childNames(parent)
+    let name = relayName(oldName, depth)
+    for (let i = 1; taken.has(name) && i <= 25; i++) name = relayName(oldName, depth, '-' + String.fromCharCode(96 + i))
+    return name
+  }
   const recent = agent => {
     if (tasks.has(agent)) return tasks.get(agent)
     const rows = agent.session.ownEvents?.() || []
@@ -77,12 +96,16 @@ export function mountRecovery(ctx,{applies,config,readPools,native,sync,now=Date
     if(!tier || agent.session.header.origin!=="subagent") return
     const existing=agent.session.ownEvents?.() || []
     const prior=existing.some(e=>["turn/start","assistant/message","tool/call","subagent/catalog"].includes(e.type))
-    live.set(agent.id,{agent,parent,run:info.runId,first,tier,last:now(),prior,pauses:new Set(),used:false,dirty:false,inTool:false})
+    let label = ''
+    try { label = existing.find(e=>e.type==='subagent/descriptor')?.data?.label || '' } catch {}
+    let name = ''
+    try { name = String(ctx.subagents?.namesOf?.(agent)?.self || '').split('/').pop() } catch {}
+    live.set(agent.id,{agent,parent,run:info.runId,first,tier,label,name:name||'',last:now(),prior,pauses:new Set(),used:false,dirty:false,inTool:false,ended:false})
   }
   const safe = fn => (...args)=>{try{fn(...args)}catch{ /* Observers must not interfere with native control. */ }}
   const on = (event,fn)=>ctx.on(event,safe(fn),{global:true})
   on("subagent/start",activate)
-  on("subagent/end", info=>{const s=live.get(info.id);if(s && s.run===info.runId)live.delete(info.id)})
+  on("subagent/end", info=>{const s=live.get(info.id);if(s && s.run===info.runId){s.ended=true;try{s.onEnd?.()}catch{};live.delete(info.id)}})
   on("agent/disposed",({agent})=>{for(const [id,s] of live)if(s.parent===agent)live.delete(id)})
   on("agent/paused",({agent,id})=>{live.get(agent.id)?.pauses.add(id)})
   on("agent/resumed",({agent,id})=>{const s=live.get(agent.id);if(s){s.pauses.delete(id);touch(s)}})
@@ -140,6 +163,50 @@ export function mountRecovery(ctx,{applies,config,readPools,native,sync,now=Date
       !s.agent.inbox.nextStep.length && !s.agent.inbox.nextTurn.length && depthOf(s.agent)<=native.maxDepth() &&
       routeKey(p.config)===routeKey(s.first) && routeKey(s.agent.model.current())===routeKey(s.first)
   }
+  function relayable(s,p) {
+    return s && s.agent===p.agent && enable(s) && isOn() && !s.relayStarted && !s.pending && !!s.task && !s.pauses.size &&
+      (s.dirty || s.prior) &&
+      !fixed(s.task) && !fixed(recent(s.parent)) && !fixed(recent(root(s.parent))) && !p.signal.aborted &&
+      !s.agent.inbox.nextStep.length && !s.agent.inbox.nextTurn.length && depthOf(s.parent)<native.maxDepth() &&
+      relayDepth(s.task) < MAX_RELAYS
+  }
+  async function relay(s,p,from,target,depth) {
+    const oldName = s.name || s.agent.id
+    const digest = progressDigest(s.agent, oldName, s.label, p.reason?.failure, s.first ? `${s.first.provider}/${s.first.model}` : '')
+    const name = uniqueRelayName(s.parent, oldName, depth)
+    const label = ((s.label || oldName) + ' · 接力').slice(0, 120)
+    const prompt = buildRelayPrompt({ task: originalTask(s.task), oldName, oldLabel: s.label, depth, digest })
+    if (typeof ctx.subagents?.startActivation !== 'function') {
+      ctx.logger?.warn?.('双池：当前 DSH 不支持 startActivation，无法自动拉起接力子代理。')
+      return
+    }
+    await ended(s, relayGraceMs)
+    if (lifetime.signal.aborted || !applies(s.parent) || get(s.parent.id) !== s.parent) return
+    const pools = readPools()
+    if (!pools.tier(target) || !candidates(s.parent, pools, from, originalTask(s.task)).some(x=>routeKey(x)===routeKey(target))) {
+      ctx.logger?.warn?.('双池：接力启动前候选路由已失效，已放弃自动接力。')
+      return
+    }
+    const effortSignal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(8000)])
+    const effort = await effortFor(target, effortSignal)
+    const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(15000)])
+    const receipt = await ctx.subagents.startActivation({
+      provider: 'spawn',
+      label,
+      name,
+      prompt: [{ type: 'text', text: prompt }],
+      parent: s.parent,
+      agentOptions: { provider: target.provider, model: target.model, ...(effort ? { reasoningEffort: effort } : {}) },
+      ...(Number.isSafeInteger(native.maxDepth()) ? { maxDepth: native.maxDepth() } : {}),
+      signal,
+      delivery: 'parent',
+    })
+    const newName = receipt?.name || name
+    relayLog.push({ oldId: s.agent.id, newId: receipt?.childId, name: newName, parent: s.parent, depth, oldName, from, target, effort, prompt })
+    try { onRelayStart?.({ oldId: s.agent.id, newId: receipt?.childId, name: newName, parent: s.parent, depth, oldName }) } catch {}
+    ctx.logger?.info?.(`双池：子代理 ${oldName} 额度耗尽，已由接力子代理 ${newName} 续接第 ${depth} 棒。`)
+    wakeParent(s.parent, relayNotice({ oldName, newName, depth, route: `${target.provider}/${target.model}`, reason: digest.reason, started: true }))
+  }
   // A prepared step is immutable. Switch only the next turn of this exact native child.
   ctx.on("agent/request-finish",async(p,next)=>{
     const s=live.get(p.agent.id)
@@ -147,18 +214,46 @@ export function mountRecovery(ctx,{applies,config,readPools,native,sync,now=Date
     try{
       if(!enable(s) || !isOn())return next()
       cool(s.parent).set(routeKey(p.config),now()+5*60_000)
-      if(!eligible(s,p))return undefined
-      const pools=readPools(), target=candidates(s.parent,pools,s.first,s.task)[0]
-      if(!target || pools.tier(target)!==s.tier)return undefined
-      s.used=true
-      const wasManager=roleOf(p.agent,pools)==="manager"
-      const signal=AbortSignal.any([p.signal,lifetime.signal,AbortSignal.timeout(12000)])
-      const selected=await ctx.subagents.selectModel(p.agent.id,{provider:target.provider,model:target.model},{kind:"ancestor",agent:s.parent},signal)
-      if(signal.aborted || routeKey(selected)!==routeKey(target))return
-      s.pending={turn:p.turn,signal:p.signal,target,wasManager}
-      // Keep the rejected attempt and its real error in the log. Do not retry this frozen step.
-      return undefined
-    }catch{ ctx.logger?.warn?.("双池：备用路由验证未通过，已停止切换。") }
+      const pools=readPools()
+      if(eligible(s,p)){
+        const target=candidates(s.parent,pools,s.first,s.task)[0]
+        if(!target || pools.tier(target)!==s.tier)return undefined
+        s.used=true
+        const wasManager=roleOf(p.agent,pools)==="manager"
+        const signal=AbortSignal.any([p.signal,lifetime.signal,AbortSignal.timeout(12000)])
+        const effort=await effortFor(target,signal)
+        const selected=await ctx.subagents.selectModel(p.agent.id,{provider:target.provider,model:target.model,...(effort?{reasoningEffort:effort}:{})},{kind:"ancestor",agent:s.parent},signal)
+        if(signal.aborted || routeKey(selected)!==routeKey(target))return
+        s.pending={turn:p.turn,signal:p.signal,target,wasManager}
+        // Keep the rejected attempt and its real error in the log. Do not retry this frozen step.
+        return undefined
+      }
+      // Mid-work exhaustion: the same child already produced work. Keep it settled, and hand the
+      // original work order plus a progress digest to a fresh same-pool child after its slot frees.
+      if(!relayable(s,p)){
+        // Exhausted after real work and already at the relay cap: tell the parent instead of stalling it.
+        if(enable(s) && isOn() && (s.dirty||s.prior) && relayDepth(s.task)>=MAX_RELAYS){
+          const oldName=s.name||s.agent.id
+          wakeParent(s.parent, relayNotice({ oldName, newName:'', depth:MAX_RELAYS, route:`已达最大接力棒数（${MAX_RELAYS} 棒）`, reason:progressDigest(s.agent,oldName,s.label,p.reason?.failure,'').reason, started:false }))
+        }
+        return next()
+      }
+      const from=p.config || s.first
+      const target=candidates(s.parent,pools,from,originalTask(s.task))[0]
+      if(!target || pools.tier(target)!==s.tier){
+        const original=relayDepth(s.task)>=MAX_RELAYS
+        ctx.logger?.warn?.(original ? '双池：已达最大接力棒数，停止自动接力。' : '双池：同池无可用接力路由，停止自动接力。')
+        if(original) wakeParent(s.parent, relayNotice({ oldName:s.name||s.agent.id, newName:'', depth:relayDepth(s.task), route:'已达最大接力棒数（3 棒）', reason:progressDigest(s.agent,s.name||s.agent.id,s.label,p.reason?.failure,'').reason, started:false }))
+        return next()
+      }
+      s.relayStarted=true
+      const job=relay(s,p,from,target,relayDepth(s.task)+1).catch(error=>{
+        ctx.logger?.warn?.('双池：自动拉起接力子代理失败：'+String(error?.message??error))
+        try{ wakeParent(s.parent, relayNotice({ oldName:s.name||s.agent.id, newName:'', depth:relayDepth(s.task)+1, route:routeKey(target), reason:progressDigest(s.agent,s.name||s.agent.id,s.label,p.reason?.failure,'').reason, started:false })) }catch{}
+      }).finally(()=>{ relays.delete(job) })
+      relays.add(job)
+      return next()
+    }catch{ ctx.logger?.warn?.("双池：备用路由验证未通过，已停止切换。"); return next() }
   },{global:true,prepend:true})
   on("agent/status",({agent,status})=>{
     const s=live.get(agent.id); if(!s || s.agent!==agent)return
@@ -213,5 +308,5 @@ export function mountRecovery(ctx,{applies,config,readPools,native,sync,now=Date
     try { return isOn() && cool(agent).has(routeKey(route)) }
     catch { return false } // The execution guard will re-check on an admitted tree.
   }
-  return {check,poll,cooling,preferred}
+  return {check,poll,cooling,preferred,relays:relayLog,flush:async()=>{while(relays.size)await Promise.allSettled([...relays])}}
 }

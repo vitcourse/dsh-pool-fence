@@ -143,7 +143,9 @@ export async function run(requireDSH) {
     assert.doesNotMatch(await context(root),/高级池：|gpt-6/);assert.match(await context(root),/reasoning_effort|最大思考强度/);assert.match(await context(root),/最终验收/)
     await call(manager,{...low,prompt:ordered},false);await call(root,{...high,prompt:ordered},false)
     await call(root,{...low,prompt:form},false);await call(root,{},false,'subagent_codex')
-    await call(root,{...low,prompt:ordered},false) // max reasoning effort is mandatory
+    // reasoning_effort is optional for the caller; the host fills the model's highest supported effort.
+    await call(root,{...low,prompt:ordered},true)
+    assert.equal(starts.at(-1).agentOptions.reasoningEffort,undefined) // no llm service here: caller value left untouched
     for(const prompt of [ordered,review,rework,verifyExample])await call(root,{...low,prompt,reasoning_effort:'max'},true)
     update('chain');await call(root,{...kimi,prompt:ordered,reasoning_effort:'max'},true);await call(manager,{...kimi,prompt:ordered,reasoning_effort:'max'},false)
     update('self');await call(root,{...low,prompt:ordered},false);update('auto')

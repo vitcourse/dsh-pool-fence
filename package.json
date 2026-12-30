@@ -1,0 +1,78 @@
+{
+  "name": "dsh-pool-fence",
+  "version": "1.0.0",
+  "description": "DSH 双池模型分派与智能体协作插件：性能/平衡/经济三种策略，经济主任模式由主模型规划、执行池干活验收。内置双池编队图并适配 FORM 主题。",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "dsh": ">=0.4.0-rc.1 <0.5.0-0"
+  },
+  "icon": "icon.svg",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "host.js",
+    "minimal.js",
+    "policy.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "docs",
+    "README.md",
+    "LICENSE",
+    "test",
+    "contract.js",
+    "resilience.js",
+    "dispatch.js",
+    "control.js"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-model-selection",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-session-status",
+        "@deepseek-ai/dsh-api-session-controller"
+      ]
+    }
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "3.21.0"
+  },
+  "scripts": {
+    "test": "node test/run.mjs"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "plugin",
+    "subagent",
+    "model-routing",
+    "multi-agent"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vitcourse/dsh-pool-fence.git"
+  },
+  "homepage": "https://github.com/vitcourse/dsh-pool-fence",
+  "bugs": "https://github.com/vitcourse/dsh-pool-fence/issues",
+  "author": "vitcourse"
+}

@@ -31,7 +31,7 @@ export function run(){
   expect(exec(hard,lo,"subagent","auto",false),undefined);expect(exec(simple,lo,"subagent_fork"),undefined)
   expect(!!exec(hard,lo,"subagent","chain"),true);expect(!!exec(simple,hi,"subagent","chain"),true)
   expect(!!exec(simple,{}),true);expect(exec("",{},"subagent_codex"),undefined)
-  for (const [profile,targets] of [["performance","low,high,high"],["balanced","low,low,high"]]){
+  for (const [profile,targets] of [["performance","high,high,high"],["balanced","low,low,high"]]){
     expect(["固定执行","常规实现","清单核对"].map(type=>classify(simple.replace("固定执行",type),profile).tier).join(","),targets)
     for (const l of ["中等","复杂","待定"]) expect(classify(hard.replace("中等",l),profile).tier,"high")
     expect(!!classify(simple.replace("固定执行","无"),profile).problem,true)
@@ -69,7 +69,7 @@ export function run(){
   expect(deleg('subagent',lo,ordered,''),undefined)
   for(const mode of ['auto','chain','high','low']){
     expect(effectiveMode(mode,true,'economy'),'economy');expect(effectiveMode(mode,false,'economy'),mode)
-    expect(effectiveMode(mode,true,'balanced'),mode);expect(effectiveMode(mode,true,'performance'),mode)
+    expect(effectiveMode(mode,true,'balanced'),mode);expect(effectiveMode(mode,true,'performance'),'performance');expect(effectiveMode(mode,true,'outsource'),'outsource')
   }
   expect(effectiveMode('self',true,'economy'),'self')
   const direct = (name,route=lo) => decide({name,agent,arguments:route},pools,{maxDepth:()=>1},'economy')

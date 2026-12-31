@@ -1,13 +1,14 @@
 import { SPAWN, FORK, access, routeKey, effectiveMode } from './policy.js'
 
-export const adaptiveOn = (mode, enabled) => enabled && (mode === "auto" || mode === "chain" || mode === 'economy')
+export const adaptiveOn = (mode, enabled) => enabled && ['auto','chain','economy','performance','outsource'].includes(mode)
 const levels = new Set(["简单", "中等", "复杂", "待定"])
 const core = ["依据", "目标", "交付"]
 const full = [...core,"输入","边界","检查"]
 export const policies = Object.freeze({
-  performance:{ title:'性能优先', expert:['常规实现','清单核对'], rule:'仅固定执行可给执行池；常规实现和清单核对留高级池。重视正确性，关键结果由上级验证。' },
+  performance:{ title:'性能模式', expert:['固定执行','常规实现','清单核对'], rule:'所有派单都用高级池。' },
+  outsource:{ title:'外包模式', expert:['固定执行','常规实现','清单核对'], rule:'A 只验收和操作电脑，B 规划调度 C。' },
   balanced:{ title:'平衡', expert:['清单核对'], rule:'固定执行、常规实现给执行池；清单核对由高级池复核。' },
-  economy:{ title:'经济优先', expert:[], rule:'主任模式：主会话定案拆单并终审，执行池承担实现、测试、复核与返工。' },
+  economy:{ title:'经济模式', expert:[], rule:'主任模式：主会话定案拆单并转呈，执行池承担实现、测试、复核与返工。' },
 })
 export const strategyOf = value => Object.hasOwn(policies,value) ? value : 'balanced'
 export const fieldOf = (strategy,tier) => strategyOf(strategy)+(tier==='high'?'High':'Low')
@@ -80,7 +81,7 @@ function orderItems(prompt) {
   return items
 }
 function economicOrder(prompt,v) {
-  if (!levels.has(v.难度)) return { problem:'经济优先工单写明【难度】简单/中等/复杂/待定（复杂模块可以直接派执行池，不必伪装成简单）。'+orderFormat }
+  if (!levels.has(v.难度)) return { problem:'经济模式工单写明【难度】简单/中等/复杂/待定（复杂模块可以直接派执行池，不必伪装成简单）。'+orderFormat }
   const absent = ['依据','目标','输入','边界','交付','检查'].filter(k=>missing(v[k]))
   if (absent.length) return { problem:'执行工单缺少具体的'+absent.map(k=>'【'+k+'】').join('')+'。主会话补齐后再派执行池。' }
   if (new Set([v.目标,v.交付,v.检查].map(normalize)).size < 3) return { problem:'目标、交付物和检查标准要分别写清，不能复述同一句话。' }
@@ -99,19 +100,31 @@ function economicOrder(prompt,v) {
 }
 export const orderExample = "【难度】复杂\n【类型】模块开发\n【依据】单文件入口和 CDN Three.js 0.160.0 已定，模块导出 buildWorld(THREE, scene)\n【目标】实现天空城堡与卫星岛的完整 Three.js PBR 三维世界模块\n【输入】用户完整视觉规格、已确认的页面挂载点 #scene-canvas、材质与性能约束\n【边界】只写 castle-world.js 并自测语法；不改 index.html 与 UI 文件；不使用静态图伪造 3D\n【交付】完整的 castle-world.js、导出签名说明、逐项自检结果与未完成项\n【要求】1. 主岛含城堡主楼、四座圆塔、翼楼、木质栈道与市场摊位，几何体比例协调\n2. 至少 6 个差异化卫星岛与浮空岩石底座，加入分层云、月光、星星与暖色窗灯\n3. 使用 PBR 材质、阴影与雾效，动画循环驱动云层漂移与岛屿轻微浮动\n4. 导出创建与销毁接口避免内存泄漏，并在回报中列出已覆盖的视觉规格\n【检查】node --check 通过；导出函数可被调用；回报逐条对应上述规格列出实现位置"
 export const verifyExample = "【难度】复杂\n【类型】最终验收\n【依据】实现与返工已完成，需要独立于实现者核对原始需求、实际产物与证据。\n【目标】对最终交付物执行独立只读验收并给出通过或不通过结论\n【输入】用户原始需求原文、交付文件路径、实现者自检声明、测试与截图说明\n【边界】只读核对，禁止修改任何交付物；可运行只读测试和截图，临时结果写临时目录\n【交付】首行【验收结论】通过 或 【验收结论】不通过；随后逐项证据、缺陷、缺证项\n【要求】1. 逐条核对原始需求的文案、布局、交互、视觉与性能硬要求；2. 实际运行语法、静态、浏览器或截图测试，验证关键交互与报告数字；3. 对照实现者自检声明逐项确认，指出未验证或不符合项\n【检查】首行必须是【验收结论】；每项标通过/不通过/缺证并附文件路径、命令输出摘要或截图观察；任何硬性要求未满足或无实测证据不得给通过";
+const workRules = [
+  '执行池只用 subagent，指定唯一 name、description、provider、model、prompt。最高思考强度自动适配，不猜 reasoning_effort。'+orderFormat,
+  '按独立交付物拆单，保留原始要求。写文件时单列【写入】相对路径1|相对路径2；同文件串行。核对磁盘后再接手，只修差异。',
+  '有在途才 wait_agent({timeout_ms:600000})，有回执会提前返回。不要轮询或派状态检查员；超时无进展先核实，必要时 interrupt_agent({agent:名字}) 收尾。无在途、无接力时直接说明阻塞。',
+  '只在里程碑更新时间线。回报用短清单：产物、运行过的检查与关键证据、缺口。模拟与实测分开。',
+]
 function coordinatorText(){
   return [
-    "智能分派 · 经济优先｜主任模式 · 规划调度（主会话 → 执行池）。你是规划者，不亲自干活，也不做验收员：主模型只在开始时理解需求、定技术路线、拆模块、写工单、派单；之后只根据回执继续派单、等待和转呈小模型结论。实现、返工、测试、截图和最终验收必须压给执行池小模型完成。",
-    "【主模型禁止】系统已从主会话移除 read / read_image / glob / grep 以及写改、命令、终端、run_code / cua_run_code。不要读代码、不要看截图、不要运行测试、不要自行判定通过或失败。纯聊天问答可直接回答；有交付物时必须按下面流程走。",
-    "【执行工单】按交付物、模块和文件拆单。技术路线、文件接口和约束由你先定，再把实现细节交给执行池做完。难度如实写简单/中等/复杂，复杂模块照样派执行池。工单须有依据、目标、输入、边界、交付、检查，以及多行【要求】或至少两步【步骤N】。",
-    "【最高思考强度自动适配】插件会在每次 subagent 派执行池前，按目标模型实际支持的思考档位自动填入它能用的最高档（如 deepseek-flash、kimi-k3.2-flash 用 max，只支持到 high 的用 high，不支持的模型不传该参数）；不需要你猜档位，也不必为档位改派模型。请只写 provider、model、description、prompt。",
-    "【最终验收必须给小模型】每批实现或返工完成后，另派一个新的执行池子代理做【类型】最终验收（【边界】必须写只读、不改交付物）。把用户原始要求、交付文件路径、实现者自检声明、要运行的测试或截图方法写进工单，并在【检查】要求首行输出【验收结论】通过 或 【验收结论】不通过，逐项附证据。实现者自己的自检不算验收，不能把实现和最终验收塞进同一张工单。最终验收示例：",
-    "【难度】复杂\n【类型】最终验收\n【依据】实现与返工已完成，需要独立于实现者核对原始需求、实际产物与证据。\n【目标】对最终交付物执行独立只读验收并给出通过或不通过结论\n【输入】用户原始需求原文、交付文件路径、实现者自检声明、测试与截图说明\n【边界】只读核对，禁止修改任何交付物；可运行只读测试和截图，临时结果写临时目录\n【交付】首行【验收结论】通过 或 【验收结论】不通过；随后逐项证据、缺陷、缺证项\n【要求】1. 逐条核对原始需求的文案、布局、交互、视觉与性能硬要求；2. 实际运行语法、静态、浏览器或截图测试，验证关键交互与报告数字；3. 对照实现者自检声明逐项确认，指出未验证或不符合项\n【检查】首行必须是【验收结论】；每项标通过/不通过/缺证并附文件路径、命令输出摘要或截图观察；任何硬性要求未满足或无实测证据不得给通过",
-    "【按验收结论行动】收到【验收结论】通过：只调用 present 交付产物并简短转呈小模型的验收结论与关键证据；收到【验收结论】不通过：按缺陷清单派执行池返工单，修复后重新派最终验收。主模型不得改判，也不得在没收到通过结论时调用 present。",
-    "【过程与并行】按并发空位分批派，优先打通一个可运行的最小版本，再扩展和联调。每单给出可独立验证的里程碑，标注【写入】相对文件路径（多文件用 | 隔开，单独一行；只读则省略）。同一文件禁止并发修改。接手前确认原代理已停，先核对磁盘，只补差异；不得同时恢复原代理。返工只改指定差异。子代理报告【需上级判断】时，你补全决策或输入再派工单。每次派单给子代理起简短唯一的 name（如 scene-world、qa-final）；子代理失控、跑偏、超时或不再需要时，用 interrupt_agent({agent:\"<name>\"}) 停止它。被中断代理的未完成工作不算交付，可另派新单。",
-    "【等待与上下文】不要轮询 list_agents，也不要每 10 秒调用 wait_agent。用一次 wait_agent({timeout_ms:600000}) 等回执（有回执会提前返回）。timeline 只在开始、里程碑和结束时更新。执行池回报只写结论、路径、关键行号和证据摘要；不要让它粘贴大段代码或完整日志。",
-    "执行模块示例（按任务重写）：",
-    "【难度】复杂\n【类型】模块开发\n【依据】单文件入口和 CDN Three.js 0.160.0 已定，模块导出 buildWorld(THREE, scene)\n【目标】实现天空城堡与卫星岛的完整 Three.js PBR 三维世界模块\n【输入】用户完整视觉规格、已确认的页面挂载点 #scene-canvas、材质与性能约束\n【边界】只写 castle-world.js 并自测语法；不改 index.html 与 UI 文件；不使用静态图伪造 3D\n【交付】完整的 castle-world.js、导出签名说明、逐项自检结果与未完成项\n【要求】1. 主岛含城堡主楼、四座圆塔、翼楼、木质栈道与市场摊位，几何体比例协调\n2. 至少 6 个差异化卫星岛与浮空岩石底座，加入分层云、月光、星星与暖色窗灯\n3. 使用 PBR 材质、阴影与雾效，动画循环驱动云层漂移与岛屿轻微浮动\n4. 导出创建与销毁接口避免内存泄漏，并在回报中列出已覆盖的视觉规格\n【检查】node --check 通过；导出函数可被调用；回报逐条对应上述规格列出实现位置",
+    '经济模式｜主任模式（主会话 → 执行池）。纯聊天可直接答。交付任务你定方案、拆单、等待并转呈，实施、测试、截图、修复和验收必须压给执行池。除主任授权或视觉例外，禁止浏览、读写和命令。',
+    ...workRules,
+    '最终验收必须给小模型：施工和接力全部结束，另派一个新执行者，【类型】最终验收，【边界】只读不改，列原需求、文件、实现自检和实测方法；【检查】要求首行【验收结论】通过 或 【验收结论】不通过，随后逐项证据。缺证不通过。只在通过后 present，返工后重验。',
+  ].join('\n')
+}
+const desktop = '需要电脑操作时先读 computer-use 技能，仅在用户授权范围内使用原生 cua_run_code，不复制执行下级提供的脚本。不得用它代写代码、扩权或绕过审批。只读核验实物；缺证不放行。'
+const handover = '有在途时等待实际回执，不重复派单；不要把启动或正常结算当作验收通过。返工只交差异。没有可用授权路由时报告阻塞。'
+function supervisorText(role) {
+  if (role==='root') return [
+    '外包模式 A：只负责最终验收、必要的电脑操作、澄清和转交。收到本轮高级池的结算，说明已经先派过 B；绝不再派原任务。看见直达阻塞时只报告，不自动重派。',
+    '普通输入若需要工作，仅将原始要求与必要上下文交给一个高级池 B；不代做计划或实现，不直派执行池。附件无法完整传递时先确认。B 返回【需主机操作】时核实用户意图再操作；确需续作才把结果与差异交给新 B。',
+    desktop, handover,
+  ].join('\n')
+  return [
+    '外包模式 B：你是唯一项目负责人，接收原始任务，制定计划、管理时间线、向执行池 C 派单并等待回执，整合证据。你可只读核对；不执行命令、不写文件、不操作电脑。',
+    ...workRules,
+    '最终验收只归 A，不派最终验收单。C 可做自检或只读清单核对。等 C 全部收尾后把成果、实测、未验证项汇总给 A，需电脑操作则单列【需主机操作】目标应用、操作目的和待核验项，不要索取权限或指令脚本。',
   ].join('\n')
 }
 
@@ -137,7 +150,20 @@ export function dispatchGuard(exec,pools,mode,enabled,strategy='balanced',choose
   if (!adaptiveOn(mode,enabled) || ![SPAWN,FORK].includes(exec.name)) return
   const { agent, arguments:a } = exec
   const { role } = access(agent,pools,mode)
-  if (mode==='economy' && (role!=='root' || exec.name!==SPAWN || pools.tier(a)!=='low')) return '经济优先：只允许主会话显式直派执行池。'
+  if (mode==='economy' && (role!=='root' || exec.name!==SPAWN || pools.tier(a)!=='low')) return '经济模式：只允许主会话显式直派执行池。'
+  if (mode==='outsource' || mode==='performance') {
+    const tier=role==='root'?'high':'low'
+    if (role==='leaf' || (mode==='performance' && role!=='root') || exec.name!==SPAWN || pools.tier(a)!==tier) return '当前协作模式不允许此委派路径。'
+    if (typeof a?.prompt!=='string' || !a.prompt.trim()) return '请填写完整任务与验收要求。'
+    if (tier==='low') {
+      const order=classify(a.prompt,'economy')
+      if (order.kind==='最终验收' || order.problem?.includes('最终验收')) return '外包模式由 A 终验，C 只做自检或清单核对。'
+      if (order.problem) return order.problem.replace('经济模式','外包执行').replace('主会话','B')
+    }
+    const preferred=choose?.(agent,pools,tier,a.prompt)
+    if (preferred && routeKey(preferred)!==routeKey(a)) return '请使用本模式的池内首选：'+routeKey(preferred)
+    return
+  }
   const decision = classify(a?.prompt,mode==='economy'?'economy':strategy)
   if (decision.problem) return decision.problem
   const profile = policies[strategyOf(strategy)]
@@ -156,6 +182,8 @@ export function dispatchGuard(exec,pools,mode,enabled,strategy='balanced',choose
 }
 
 export function routingText(role,mode,strategy) {
+  if (mode==='outsource') return supervisorText(role)
+  if (mode==='performance') return '性能模式 A：仅一层，所有实质工作（含简单执行、研究、实现、自检、返工）均交高级池 B。按交付物写简洁完整任务，保留约束、边界与验收标准。你负责分发和最终验收，不代做。纯聊天可直接回答。'+desktop+handover
   if (mode==='economy' || strategy==='economy') return coordinatorText()
   const profile=policies[strategyOf(strategy)]
   const lines = [

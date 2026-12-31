@@ -91,14 +91,14 @@ export function roleOf(agent, pools) {
 
 // A temporary overlay, never a mutation of the saved mode. Off and self stay off.
 export function effectiveMode(mode, enabled, strategy) {
-  return enabled === true && strategy === 'economy' && ['auto','low','high','chain'].includes(mode) ? 'economy' : mode
+  return enabled === true && ['economy','performance','outsource'].includes(strategy) && ['auto','low','high','chain'].includes(mode) ? strategy : mode
 }
 export function liveMode(config) {
   return effectiveMode(config.mode.get(),config.adaptive?.get(),config.strategy?.get())
 }
 
 // Modes specify legal edges, not a minimum number of paid calls.
-const direct = new Map([['auto', ['low', 'high']], ['self', []], ['low', ['low']], ['high', ['high']], ['chain', ['high']], ['economy',['low']]])
+const direct = new Map([['auto', ['low', 'high']], ['self', []], ['low', ['low']], ['high', ['high']], ['chain', ['high']], ['economy',['low']], ['performance',['high']], ['outsource',['high']]])
 const indirect = ['send_message', 'session_send_message', 'spawn_teammate', 'team_task_create', 'team_task_update', 'schedule_create', 'schedule_edit', 'workflow']
 const external = [CODEX, 'subagent_claude_code', 'subagent_acp', 'subagent_dsh']
 export function access(agent, pools, mode = 'auto') {
@@ -107,13 +107,13 @@ export function access(agent, pools, mode = 'auto') {
   if (role === 'root') {
     const targets = direct.get(mode)
     const deny = mode === 'auto' ? [] : [...indirect, ...external]
-    if (mode === 'economy') deny.push(FORK)
+    if (['performance','outsource','economy'].includes(mode)) deny.push(FORK)
     else if (!targets.length) deny.push(SPAWN, FORK, 'list_subagent_models')
     else if (mode !== 'auto' && !targets.includes(pools.tier(agent.model?.current?.()))) deny.push(FORK)
     return { role, targets, deny }
   }
-  const manager = role === 'manager' && (mode === 'auto' || mode === 'chain')
-  return manager ? { role, targets: ['low'], deny: [...childDeny] }
+  const manager = role === 'manager' && ['auto','chain','outsource'].includes(mode)
+  return manager ? { role, targets: ['low'], deny: childDeny.filter(n=>mode!=='outsource' || n!=='interrupt_agent') }
     : { role: 'leaf', targets: [], deny: [...childDeny, SPAWN, 'list_subagent_models'] }
 }
 
@@ -124,10 +124,11 @@ export function decide(exec, pools, native, mode = 'auto') {
   if (!agent?.session?.header) return '缺少调用者身份，无法验证委派权限。'
   const { role, targets, deny } = access(agent, pools, mode)
   if (mode === 'economy') {
-    if (role !== 'root') return '经济优先：只允许主会话派单。执行池按步骤工作并直接回报，不再转派。'
-    if (deny.includes(name) || name.startsWith('subagent_')) return '经济优先：仅允许主会话通过 subagent 直派执行池，禁止 Fork、外部代理和间接调度。'
-    if (name === SPAWN && pools.tier(args) !== 'low') return '经济优先：只可显式指定执行池的 provider 和 model。由主会话先定方案、拆成执行工单；无授权执行池时报告阻塞。'
+    if (role !== 'root') return '经济模式：只允许主会话派单。执行池按步骤工作并直接回报，不再转派。'
+    if (deny.includes(name) || name.startsWith('subagent_')) return '经济模式：仅允许主会话通过 subagent 直派执行池，禁止 Fork、外部代理和间接调度。'
+    if (name === SPAWN && pools.tier(args) !== 'low') return '经济模式：只可显式指定执行池的 provider 和 model。由主会话先定方案、拆成执行工单；无授权执行池时报告阻塞。'
   }
+  if (mode === 'outsource' && role === 'manager' && name === 'interrupt_agent') return // DSH enforces ancestor authority.
   if (role === 'leaf') return '本层不能再委派或调度其他代理，请直接返回结果。'
   if (role === 'manager' && name !== SPAWN) return '高级子代理只能通过 subagent 显式派给执行池。'
   if (deny.includes(name) || (mode !== 'auto' && name.startsWith('subagent_') && name !== FORK)) {
@@ -135,7 +136,8 @@ export function decide(exec, pools, native, mode = 'auto') {
   }
   if (name !== SPAWN && name !== FORK) return
   const cap = native.maxDepth()
-  if (mode === 'economy' && (!Number.isSafeInteger(cap) || cap < 1)) return '经济优先：原生委派深度不足，至少需要 1。'
+  if (mode === 'outsource' && (!Number.isSafeInteger(cap) || cap < 2)) return '外包需要原生最大委派深度至少为 2。'
+  if (mode === 'economy' && (!Number.isSafeInteger(cap) || cap < 1)) return '经济模式：原生委派深度不足，至少需要 1。'
   if (!Number.isSafeInteger(cap) || cap <= depthOf(agent)) return '已达 DSH 委派深度上限。需要主 → 高 → 低时，请在原生子智能体设置中将深度改为 2。'
   if (!args || typeof args !== 'object' || Array.isArray(args)) return '无效委派参数。'
   const explicit = args.provider !== undefined || args.model !== undefined || args.reasoning_effort !== undefined
@@ -149,4 +151,20 @@ export function decide(exec, pools, native, mode = 'auto') {
   } else target = pools.tier(args)
   if (!target) return '请用 subagent 指定同一条已入池的 provider + model 路由。'
   if (!targets.includes(target)) return targets.includes('low') ? '当前只允许派给执行池。' : '此档位主 Agent 只可派给高级池。请显式指定高级池模型。'
+}
+
+// The normal tool guard also applies to stale declarations and nested calls.
+export const sendsWork = (mode, agent) => (mode==='economy' && depthOf(agent)===0) || (mode==='outsource' && depthOf(agent)===1)
+const inspection = new Set(['read','read_file','read_image','glob','grep','list_agents','list_directory','get_goal'])
+const changes = new Set(['write','write_file','edit','edit_file','apply_patch','str_replace_editor','multi_edit','delete_file','move_file','create_file','document_convert','document_recalculate','codex_image_generate','codex_sound','run_code'])
+export function roleBlocked(name, depth, mode, review=false) {
+  if (review && changes.has(name)) return true
+  if (mode!=='performance' && mode!=='outsource') return false
+  if (depth===0) {
+    if (mode==='outsource' && name.startsWith('timeline_') && !['timeline_read','timeline_pull'].includes(name)) return true
+    return !economyRootAllowed(name) && !inspection.has(name) && name!=='skill' && name!=='cua_run_code'
+  }
+  if (mode==='outsource' && depth===1) return name==='present' || (!economyRootAllowed(name) && !inspection.has(name))
+  if (name==='present') return true
+  return mode==='outsource' && (name==='run_code' || name.startsWith('cua_') || name==='computer_use')
 }

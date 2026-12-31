@@ -53,7 +53,7 @@ export async function run(requireDSH = createRequire(import.meta.url)) {
         if (notResident.has(agent)) throw Error('Not admitted')
         return owners.get(agent) ?? agent
       },
-      maxActiveSubagents: 8, getProvider: name => providers.get(name),
+      capacityOf:()=>({limit:8,running:0}), maxActiveSubagents: 8, getProvider: name => providers.get(name),
       resolveMaxDepth: v => v === 'provider-managed' ? undefined : v ?? depth,
       async startActivation(request) { starts.push(request); return { name: 'mock' } },
     })
@@ -64,7 +64,7 @@ export async function run(requireDSH = createRequire(import.meta.url)) {
     ctx.plugin(delegation, { provider: 'fork', toolName: 'subagent_fork' })
     ctx.plugin(delegation, { provider: 'codex', toolName: 'subagent_codex', maxDepth: 'provider-managed' })
     await tick()
-    for (const name of ['send_message', 'team_task_update', 'read_file', 'write', 'edit', 'pwsh', 'read', 'read_image', 'glob', 'grep', 'present', 'wait_agent', 'list_agents', 'interrupt_agent']) {
+    for (const name of ['send_message', 'team_task_update', 'read_file', 'skill', 'cua_run_code', 'write', 'edit', 'pwsh', 'read', 'read_image', 'glob', 'grep', 'present', 'wait_agent', 'list_agents', 'interrupt_agent']) {
       ctx.get('tools').register(defineTool({ name, description: name, parameters: {},
         output: { schema: { type: 'string' }, render: (_, value) => [{ type: 'text', text: value }] },
         async execute() { return 'executed' },
@@ -81,13 +81,13 @@ export async function run(requireDSH = createRequire(import.meta.url)) {
       return agent
     }
     const root = member(0, high), worker = member(1, low), manager = member(1, high)
-    const fiber = ctx.plugin(plugin, { enabled: true }) // legacy global flag must not grant consent
+    const fiber = ctx.plugin(plugin, { enabled: true, strategy:'balanced' }) // legacy global flag must not grant consent
     await tick()
     assert.equal(fiber.state, 2, fiber._error?.message)
     assert.deepEqual(fiber.effectiveConfig.enabledSessions.get(), [])
     assert.equal(sections.findLast(s => s.name === 'dsh-pool-fence:policy').text({ agent: root }), '')
     assert.ok(ctx.get('tools').getAll(worker).some(t => t.name === 'subagent_codex'))
-    await fiber.update({ enabledSessions: [root.id] }, true)
+    await fiber.update({ strategy:'balanced',enabledSessions: [root.id] }, true)
     await tick()
     const instructions = sections.findLast(s => s.name === 'dsh-pool-fence:policy')
     assert.ok(instructions, 'Guard plugin did not mount')
@@ -168,7 +168,7 @@ export async function run(requireDSH = createRequire(import.meta.url)) {
     const scoped = (kind,goal)=>simple.replace("固定执行",kind).replace("统计各等级日志条数",goal)
     const implement=scoped("常规实现","按给定字段编写统计函数")
     const verify=scoped("清单核对","按三列清单逐项核对计数")
-    for(const [strategy,title,rows] of [["performance","性能优先","LHHH"],["balanced","平衡","LLHH"]]){
+    for(const [strategy,title,rows] of [["performance","性能模式","HHHH"],["balanced","平衡","LLHH"]]){
       setPref("strategy",strategy)
       assert.ok(instructions.text({agent:root}).includes(title))
       assert.ok(instructions.text({agent:manager}).includes(title))
@@ -197,7 +197,7 @@ export async function run(requireDSH = createRequire(import.meta.url)) {
     for(const name of ["read","read_image","glob","grep","list_agents"]){assert.ok(!visible(root).includes(name),name);await check(root,name,{},false)}
     assert.ok(visible(root).includes("present"));await check(root,"present",{},false)
     assert.ok(visible(root).includes("wait_agent"));assert.ok(!visible(root).includes("list_agents"));await check(root,"list_agents",{},false)
-    await check(root,"wait_agent",{timeout_ms:10000},false);await check(root,"wait_agent",{},false);await check(root,"wait_agent",{timeout_ms:600000},true)
+    await check(root,"wait_agent",{timeout_ms:10000},false);await check(root,"wait_agent",{},false);await check(root,"wait_agent",{timeout_ms:600000},false)
     assert.ok(visible(root).includes("subagent"))
     assert.ok(visible(root).includes("interrupt_agent"));await check(root,"interrupt_agent",{},true)
     assert.ok(!visible(worker).includes("interrupt_agent"));await check(worker,"interrupt_agent",{},false)
@@ -209,11 +209,12 @@ export async function run(requireDSH = createRequire(import.meta.url)) {
     // Exercise the real execution wrapper, including rejections returned to the model.
     const resident = member(1, low)
     const activate = a => ctx.emit('subagent/start', { local:true, provider:'spawn', id:a.id, parentSessionId:root.id, runId:'busy' })
-    const release = a => ctx.emit('subagent/end', { id:a.id, runId:'busy', stopReason:'completed' })
+    const release = (a,stopReason='completed') => ctx.emit('subagent/end', { id:a.id, parentSessionId:root.id, runId:'busy', stopReason })
     assert.equal(fiber.effectiveConfig.economyParallel.get(),'4')
     assert.equal(fiber.effectiveConfig.gatewayRetry.get(),'preferred')
     setPref('economyParallel','2')
     activate(worker); activate(resident)
+    await check(root,'wait_agent',{timeout_ms:600000},true)
     await check(root,'subagent',{...low,prompt:ordered},false)
     await check(worker,'write',{file_path:'world.js'},true)
     await check(resident,'edit',{file_path:'src/../world.js'},false)
@@ -249,18 +250,45 @@ export async function run(requireDSH = createRequire(import.meta.url)) {
     proof.push(["economy",starts.slice(record).map(()=>"L").join("")])
     // The root must not inspect or accept; a separate small-model verifier decides via 【验收结论】.
     await check(root,"subagent",maxed(low,verifyExample),true,"spawn")
-    const qa1={header:{id:"qa-child-1",origin:"subagent",delegationDepth:1,parentSession:root.id}}
-    ctx.emit("session/event",qa1,{type:"user/message",data:{source:{kind:"agent-message",senderSessionId:root.id},content:[{type:"text",text:"Agent lead sent a message: "+verifyExample}]}})
-    const qaReport=(sid,verdict)=>ctx.emit("session/event",root.session,{type:"agent/inbox/spliced",data:{inserted:[{source:{kind:"subagent-settled",form:"notice",summary:"verifier finished",senderSessionId:sid},content:[{type:"text",text:"Background subagent qa finished. Its closing message:\n"+verdict}]}]}})
-    qaReport("qa-child-1","【验收结论】不通过\n缺浏览器实测证据")
-    await check(root,"present",{},false)
-    await check(root,"subagent",maxed(low,verifyExample),true,"spawn")
-    const qa2={header:{id:"qa-child-2",origin:"subagent",delegationDepth:1,parentSession:root.id}}
-    ctx.emit("session/event",qa2,{type:"user/message",data:{source:{kind:"agent-message",senderSessionId:root.id},content:[{type:"text",text:"Agent lead sent a message: "+verifyExample}]}})
-    qaReport("qa-child-2","【验收结论】通过\n文案、交互、性能证据齐全")
-    await check(root,"present",{},true)
-    ctx.emit("session/event",root.session,{type:"user/message",data:{source:{kind:"user"},content:[{type:"text",text:"新一轮需求"}]}})
-    await check(root,"present",{},false)
+    // Native DSH tool pipeline, fake CUA and skill bodies; no application access.
+    function report(a,text,reason='completed',owner=root){
+      ctx.emit('session/event',owner.session,{type:'agent/inbox/spliced',data:{inserted:[{source:{kind:'subagent-settled',form:'notice',summary:'finished',senderSessionId:a.id,stopReason:reason},content:[{type:'text',text:'Finished.'},{type:'text',text:'Its closing message:'},{type:'text',text}]}]}})
+    }
+    const askApp=app=>{activate(worker);report(worker,'【申请浏览器授权】'+app);release(worker)}
+    const request={code:'await cua.getCapabilities(); await cua.getApp("Google Chrome"); inspect("browser selected")',description:'请求浏览器授权'}
+    assert.equal(fiber.effectiveConfig.browserReview.get(),'off')
+    askApp('Google Chrome');await check(root,'cua_run_code',request,false)
+    setPref('browserReview','chrome')
+    askApp('Microsoft Edge');assert.ok(!visible(root).includes('cua_run_code'))
+    askApp('Google Chrome');assert.ok(visible(root).includes('cua_run_code'));assert.ok(visible(root).includes('skill'))
+    await check(root,'skill',{name:'other'},false)
+    await check(root,'skill',{name:'computer-use'},true)
+    await check(root,'cua_run_code',{...request,code:request.code+'; inspect(1)'},false)
+    await check(root,'cua_run_code',{...request,sandbox_permissions:'danger-full-access'},false)
+    await check(root,'cua_run_code',{...request,description:'其他操作'},false)
+    await check(root,'send_message',{},false);await check(root,'pwsh',{},false)
+    await check(root,'cua_run_code',request,true)
+    askApp('Google Chrome');await check(root,'cua_run_code',request,false)
+    await check(root,'present',{},false)
+    setPref('browserReview','off')
+    const pass='【验收结论】通过\n交互与性能证据齐全'
+    const startQA=()=>{const a=member(1,low);activate(a)
+      ctx.emit('session/event',a.session,{type:'user/message',data:{source:{kind:'agent-message',senderSessionId:root.id},content:[{type:'text',text:'Agent lead sent a message: '+verifyExample}]}})
+      return a}
+    report(worker,pass);await check(root,'present',{},false)
+    for(const [text,status] of [['【验收结论】不通过\n缺浏览器实测证据','completed'],[pass,'error'],['以下为样例：\n'+pass,'completed'],['【验收结论】通过','completed'],[pass+'\n【验收结论】不通过','completed']]){
+      const qa=startQA();report(qa,text,status);release(qa,status);await check(root,'present',{},false)
+    }
+    const expired=startQA();ctx.emit('session/event',root.session,{type:'user/message',data:{source:{kind:'user'},content:[{type:'text',text:'新需求'}]}})
+    report(expired,pass);release(expired);await check(root,'present',{},false)
+    await check(root,'subagent',maxed(low,verifyExample),true,'spawn')
+    const qa2=startQA();await check(qa2,'write',{file_path:'a.js'},false);await check(qa2,'edit',{file_path:'b.js'},false)
+    await check(qa2,'read',{},true);await check(qa2,'present',{},false)
+    await check(root,'subagent',maxed(low,ordered),false)
+    report(qa2,pass);await check(root,'present',{},false);release(qa2)
+    await check(root,'present',{},true)
+    ctx.emit('session/event',root.session,{type:'user/message',data:{source:{kind:'user'},content:[{type:'text',text:'新一轮需求'}]}})
+    await check(root,'present',{},false)
     // Rejected tickets never hide routes from native allow-list or spawn a high-pool agent.
     for(const prompt of [simple,hard,"把它全部搞定",ordered.replace("【目标】统计各等级日志条数","【目标】负责最终审核并直接交付用户")])await check(root,"subagent",explicit(low,prompt),false)
     await check(root,"subagent",{prompt:ordered},false);await check(root,"subagent",explicit(unapproved,ordered),false)
@@ -298,6 +326,35 @@ export async function run(requireDSH = createRequire(import.meta.url)) {
     assert.equal(starts.at(-1).agentOptions.reasoningEffort,'high')
     setPref('strategy','economy')
 
+    // Fixed one-level performance and two-level outsource, regardless of the saved route.
+    setPref('mode','low');setPref('strategy','performance')
+    await check(root,'write',{},false);await check(root,'read',{},true);await check(root,'pwsh',{},false)
+    await check(root,'subagent_fork',{},false);await check(root,'subagent_codex',{},false)
+    await check(root,'subagent',explicit(high,'实现并自测，不更改公开接口'),true,'spawn')
+    await check(manager,'write',{file_path:'ok.txt'},true);await check(manager,'subagent',explicit(low,ordered),false)
+    await check(root,'present',{},false);activate(manager);report(manager,'交付物与测试记录');release(manager);await check(root,'present',{},true)
+    setPref('strategy','outsource');setPref('outsourceLow',asKey(low))
+    setPref('low',[]);await check(root,'subagent',explicit(high,'基础任务'),false);setPref('low',[low,kimi])
+    setPref('low',[low]);setPref('high',[high,capped]);setPref('outsourceHigh',asKey(capped))
+    await check(root,'subagent',explicit(high,'完整任务'),false);await check(root,'subagent',explicit(capped,'完整任务'),true,'spawn')
+    setPref('lastHigh',asKey(capped));await check(root,'subagent',explicit(capped,'完整任务'),false);await check(root,'subagent',explicit(high,'完整任务'),true,'spawn')
+    setPref('lastHigh','');setPref('outsourceHigh','');setPref('high',[high]);setPref('low',[low,kimi])
+    assert.match(leadPolicy(),/外包模式 A/);assert.match(instructions.text({agent:manager}),/外包模式 B/);assert.match(instructions.text({agent:leaf}),/外包模式 C/)
+    for (const name of ['pwsh','write','edit','subagent_codex','subagent_fork','send_message']) await check(root,name,{},false)
+    await check(root,'skill',{name:'computer-use'},true);await check(root,'skill',{name:'other'},false)
+    await check(root,'cua_run_code',{code:'inspect(1)'},true);await check(root,'cua_run_code',{sandbox_permissions:'danger-full-access'},false)
+    await check(root,'present',{},false);depth=1;await check(root,'subagent',explicit(high,'完整任务'),false);depth=2
+    await check(root,'subagent',explicit(low,ordered),false);await check(root,'subagent',explicit(high,'完整任务'),true,'spawn')
+    activate(manager);await check(root,'subagent',explicit(high,'重复任务'),false);await check(root,'cua_run_code',{},false)
+    for(const name of ['cua_run_code','write','edit','pwsh','present','subagent_fork','send_message'])await check(manager,name,{},false)
+    await check(manager,'interrupt_agent',{agent:'own-worker'},true);await check(manager,'read',{},true)
+    await check(manager,'subagent',explicit(high,ordered),false);await check(manager,'subagent',explicit(low,verifyExample),false)
+    await check(manager,'subagent',explicit(low,'随便做'),false);await check(manager,'subagent',explicit(kimi,ordered),false)
+    await check(manager,'subagent',explicit(low,ordered),true,'spawn');assert.equal(starts.at(-1).agentOptions.reasoningEffort,'max')
+    await check(leaf,'cua_run_code',{},false);await check(leaf,'write',{file_path:'ok.js'},true);await check(leaf,'present',{},false)
+    await check(leaf,'subagent',explicit(low,ordered),false);await check(leaf,'interrupt_agent',{},false)
+    report(manager,'整合报告');release(manager);await check(root,'present',{},true)
+    setPref('mode','auto')
     // Switching strategy restores hands-on tools immediately.
     setPref("strategy","balanced");assert.ok(visible(root).includes("write")&&visible(root).includes("pwsh"))
     await check(root,"subagent",explicit(high,hard),true,"spawn")
@@ -343,13 +400,13 @@ export async function run(requireDSH = createRequire(import.meta.url)) {
     await check(root, 'subagent', low, true, 'spawn')
     depth = 2
     // Volatile settings edits: remove a grant while the same agent is alive.
-    await fiber.update({ enabledSessions: [root.id], high: [], low: [low, kimi] }, true)
+    await fiber.update({ strategy:'balanced',enabledSessions: [root.id], high: [], low: [low, kimi] }, true)
     ctx.emit('settings/document-updated', 'dsh-pool-fence', 2)
     await check(root, 'subagent', high, false)
     await check(manager, 'subagent', low, false)
     assert.ok(!visible(manager).includes('subagent'))
     await check(root, 'subagent_codex', {}, true, 'codex')
-    await fiber.update({ enabledSessions: [root.id], high: [high], low: [low, kimi] }, true)
+    await fiber.update({ strategy:'balanced',enabledSessions: [root.id], high: [high], low: [low, kimi] }, true)
     ctx.emit('settings/document-updated', 'dsh-pool-fence', 3)
     assert.ok(visible(manager).includes('subagent'))
     await check(manager, 'subagent', low, true, 'spawn')
@@ -363,7 +420,7 @@ export async function run(requireDSH = createRequire(import.meta.url)) {
     assert.ok(visible(manager).includes('subagent'))
     let revision = 10
     async function setMode(mode, enabled = true) {
-      await fiber.update({ enabledSessions: enabled ? [root.id] : [], mode, high: [high], low: [low, kimi] }, true)
+      await fiber.update({ strategy:'balanced',enabledSessions: enabled ? [root.id] : [], mode, high: [high], low: [low, kimi] }, true)
       ctx.emit('settings/document-updated', 'dsh-pool-fence', revision++)
     }
     for (const mode of ['self', 'low', 'high', 'chain', 'auto']) {

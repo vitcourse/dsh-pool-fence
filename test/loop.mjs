@@ -45,7 +45,7 @@ export async function run(req,gateway=false){
     }})})
     ctx.on("agent/error",e=>errors.push(String(e.error)),{global:true})
     ctx.plugin(ToolsService);ctx.plugin(registry);const loop=ctx.plugin(AgentLoop)
-    const pool=ctx.plugin(plugin,{enabledSessions:[parent.id],low:[first,second],high:[],failover:true,...(gateway?{strategy:'economy',economyLow:JSON.stringify([first.provider,first.model])}:{})})
+    const pool=ctx.plugin(plugin,{strategy:'balanced',enabledSessions:[parent.id],low:[first,second],high:[],failover:true,...(gateway?{strategy:'economy',economyLow:JSON.stringify([first.provider,first.model])}:{})})
     await new Promise(r=>setTimeout(r,35))
     assert.equal(loop.state,2,loop._error?.message);assert.equal(pool.state,2,pool._error?.message)
     const handle=await factory.start(ctx,{kind:"data",agentOptions:first,data:{header,flush:async()=>{},close:async()=>{}}})

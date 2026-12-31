@@ -1,9 +1,9 @@
 {
   "meta": {
     "title": "双池智能协作",
-    "description": "主模型规划与派单，执行池实现、测试及独立验收。高级池和执行池各可指定一个最后备用模型。经济模式支持并发控制、同文件写入保护与 402 有限接力。",
+    "description": "Performance: one expert tier. Outsource: optional direct dispatch to a coordinator, with root desktop review. Economy: workers and independent verification.",
     "detail": "docs/guide.md",
-    "version": "1.0.5"
+    "version": "1.1.0"
   },
-  "description": "主模型规划与派单，执行池实现、测试及独立验收。高级池和执行池各可指定一个最后备用模型。经济模式支持并发控制、同文件写入保护与 402 有限接力。"
+  "description": "Performance: one expert tier. Outsource: optional direct dispatch to a coordinator, with root desktop review. Economy: workers and independent verification."
 }

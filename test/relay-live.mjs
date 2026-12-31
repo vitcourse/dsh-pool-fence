@@ -130,7 +130,11 @@ export async function run(requireDSH = createRequire(import.meta.url)) {
     assert.equal(starts.length, 2, 'verifier relay also starts')
     const newQaId = 'relay-' + serial
     // The relayed verifier's verdict is accepted by the present gate.
-    ctx.emit('session/event', root.session, { type: 'agent/inbox/spliced', data: { inserted: [{ source: { kind: 'subagent-settled', senderSessionId: newQaId }, content: [{ type: 'text', text: '【验收结论】通过\n证据齐全' }] }] } })
+    const successor=member(newQaId,1,ds,root,'qa-final-r1')
+    ctx.emit('subagent/start',{id:newQaId,local:true,provider:'spawn',parentSessionId:root.id,runId:'run-next'})
+    ctx.emit('session/event',successor.session,{type:'user/message',data:{source:{kind:'agent-message',senderSessionId:root.id},content:starts[1].prompt}})
+    ctx.emit('session/event',root.session,{type:'agent/inbox/spliced',data:{inserted:[{source:{kind:'subagent-settled',senderSessionId:newQaId,stopReason:'completed'},content:[{type:'text',text:'Its closing message:'},{type:'text',text:'【验收结论】通过\n证据齐全'}]}]}})
+    ctx.emit('subagent/end',{id:newQaId,parentSessionId:root.id,runId:'run-next',stopReason:'completed'})
     const present = await ctx.get('tools').execute({ agent: root, signal: new AbortController().signal, calls: [{ type: 'toolCall', id: 'p1', name: 'present', arguments: '{}' }] })
     assert.equal(present.results[0].result.isError, false, 'verdict from relayed verifier must unblock present: ' + JSON.stringify(present.results[0].result.content))
     await fiber.dispose()

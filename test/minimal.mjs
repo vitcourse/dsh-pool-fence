@@ -54,7 +54,7 @@ export async function run(requireDSH) {
       },
     })
     ctx.provide('subagents', {
-      rootOf: agent => owners.get(agent), maxActiveSubagents: 8,
+      rootOf: agent => owners.get(agent), maxActiveSubagents: 8,capacityOf:()=>({running:0,limit:8}),
       getProvider: name => ({ name, continuable: name !== 'codex', inheritsParentContext: name === 'fork',
         capabilities: { depthLimit: name !== 'codex', agentOptions: name !== 'codex' } }),
       resolveMaxDepth: value => value === 'provider-managed' ? undefined : value ?? depth,
@@ -87,7 +87,7 @@ export async function run(requireDSH) {
     assert.deepEqual(baseNames, ['subagent_codex'])
     assert.ok(has(normal)); assert.ok(has(normal, 'subagent_fork'))
     assert.equal(renderPrompt(await assemble(root)), prefix)
-    const fiber = ctx.plugin(plugin, { enabledSessions: [root.id, unrelated.id], high: [high], low: [low, kimi, unapproved] })
+    const fiber = ctx.plugin(plugin, { strategy:'balanced', enabledSessions: [root.id, unrelated.id], high: [high], low: [low, kimi, unapproved] })
     await tick()
     assert.equal(fiber.state, 2, fiber._error?.message)
     const update = (mode, ids = [root.id]) => {
@@ -135,10 +135,14 @@ export async function run(requireDSH) {
     await call(manager, {...low,prompt:simple}, true)
     const switchStrategy = value=>{updateVolatile(fiber.effectiveConfig.strategy,plugin.Config({strategy:value}).strategy);ctx.emit('settings/document-updated','dsh-pool-fence',++serial)}
     const form = simple.replace('固定执行','清单核对')
-    switchStrategy('performance');assert.match(await context(root),/性能优先/)
+    switchStrategy('performance');assert.match(await context(root),/性能模式/)
     await call(root,{...high,prompt:form},true)
     await call(manager,{...low,prompt:form},false)
-    switchStrategy('economy');assert.match(await context(manager),/经济优先/)
+    switchStrategy('outsource');assert.match(await context(root),/外包模式 A/);assert.match(await context(manager),/外包模式 B/)
+    assert.ok(has(root) && has(manager) && !has(leaf) && !has(root,'subagent_codex'))
+    await call(root,{...low,prompt:ordered},false);await call(root,{...high,prompt:'完整任务'},true)
+    await call(manager,{...low,prompt:ordered},true);await call(manager,{...high,prompt:ordered},false)
+    switchStrategy('economy');assert.match(await context(manager),/经济模式/)
     assert.match(await context(root),/主会话 → 执行池/);assert.match(await context(root),/【要求】/);assert.match(await context(root),/必须压给执行池/)
     assert.doesNotMatch(await context(root),/高级池：|gpt-6/);assert.match(await context(root),/reasoning_effort|最大思考强度/);assert.match(await context(root),/最终验收/)
     await call(manager,{...low,prompt:ordered},false);await call(root,{...high,prompt:ordered},false)
@@ -217,7 +221,7 @@ export async function run(requireDSH) {
     assert.deepEqual(names(root), baseNames); assert.deepEqual(names(normal), stdNames)
     assert.equal(leases, 0)
     missing = true
-    const cold = ctx.plugin(plugin, { enabledSessions: [root.id] })
+    const cold = ctx.plugin(plugin, { strategy:'balanced', enabledSessions: [root.id] })
     await tick(); assert.ok(!has(root))
     assert.match(await context(root), /当前没有可用的内置委派能力/)
     missing = false
@@ -226,7 +230,7 @@ export async function run(requireDSH) {
     // Unloading while acquireScope is pending must retire the late result.
     let resume
     wait = new Promise(resolve => { resume = resolve })
-    const late = ctx.plugin(plugin, { enabledSessions: [root.id] })
+    const late = ctx.plugin(plugin, { strategy:'balanced', enabledSessions: [root.id] })
     await tick(); const disposing = late.dispose(); resume(); await disposing; await tick()
     assert.equal(leases, 0); assert.deepEqual(names(root), baseNames)
     return { calls, mockStarts: starts.length, modes: 5, remainingLeases: leases, realModelCalls: 0 }

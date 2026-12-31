@@ -5,13 +5,14 @@ window.__ModuleLoader__.load({
     const h = R.createElement
     const stopCss = ".pf-stopall{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 9px;border:1px solid var(--dsw-alias-border-l4,color-mix(in srgb,currentColor 24%,transparent));border-radius:2px;background:transparent;color:var(--dsw-alias-label-primary,inherit);font:500 12px/1 system-ui,sans-serif;white-space:nowrap;cursor:pointer;transition:color 100ms,background-color 100ms,border-color 100ms}\n.pf-stopall:hover:enabled{color:var(--dsw-alias-state-business-primary,#ff8c5a);border-color:var(--dsw-alias-state-business-primary,#ff8c5a);background:var(--dsw-alias-state-business-tertiary,transparent)}\n.pf-stopall:active:enabled{transform:translateY(1px)}\n.pf-stopall:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#ff8c5a);outline-offset:2px}\n.pf-stopall:disabled{opacity:.55;cursor:default}\n.pf-stopall .pf-stopall-icon{display:inline-block;width:8px;height:8px;flex:none;background:currentColor;border-radius:1px}\n@media(prefers-reduced-motion:reduce){.pf-stopall{transition:none}}"
     const plans = [
-      {id:'performance',label:'性能优先',short:'高级池多做实现与核对',low:'固定执行',high:'常规实现、清单核对及所有判断任务'},
-      {id:'balanced',label:'平衡',short:'执行池落实，高级池把关',low:'固定执行、常规实现',high:'清单核对及所有判断任务'},
-      {id:'economy',label:'经济优先',short:'主模型只做计划派单，执行和验收全给小模型',low:'侦察调研、写码实现、命令测试、截图、整合返工',lead:'初始计划、拆模块、派单、转呈验收结论（不读文件/截图，禁写改）'},
+      {id:'performance',label:'性能模式',route:'high',path:'A → B',short:'高级池执行，主模型验收',lead:'分发任务、核对产物、最终验收',high:'负责实现、测试和返工，不再向下委派',hint:'仅一层委派。所有任务都选高级池，不启用执行池。主模型可读文件、查看图片和使用原生电脑操作，不直接写文件或运行命令。'},
+      {id:'outsource',label:'外包模式',route:'chain',path:'A → B → C',short:'高级池规划，执行池施工',lead:'必要的电脑操作与最终验收',high:'唯一协调者：制定计划，派单，整合证据',low:'按工单执行、自检和返工',hint:'发送「外包：完整任务」将本条纯文本直接交给高级池 B，可能产生模型费用。A 首次推理在 B 结算后。附件或续聊由 A 补充上下文再转交。需原生深度 ≥ 2、至少两个空位；不自动授权电脑。'},
+      {id:'economy',label:'经济模式',route:'low',path:'A → C',short:'主模型调度，执行池独立验收',lead:'制定计划、拆单、转呈验收结论',low:'按工单施工；收尾后另派只读验收员',hint:'主任默认不读写文件、不运行命令。空闲时不等待；施工和最终验收分开。只有本轮独立验收正常结束、结论通过并附证据后才放行 present。'},
     ]
-    const planOf = s => plans.find(p=>p.id===s?.strategy) || plans[1]
-    const economyOn = s => s?.strategy==='economy' && s.adaptive!==false && ['auto','low','high','chain'].includes(s.mode||'auto')
-    const activePlan = s => economyOn(s) || (s && s.adaptive!==false && ['auto','chain'].includes(s.mode||'auto'))
+    const legacy={id:'balanced',label:'旧平衡',high:'判断和核对',low:'按旧规则执行',lead:'沿用原来分工',hint:'已保留旧版平衡策略，不自动转发。请在无在途任务时主动选择一种新模式，旧设置不会自动转成外包。'}
+    const planOf = s => s?.strategy==='balanced' ? legacy : plans.find(p=>p.id===s?.strategy) || plans[2]
+    const automatic = s => !!planOf(s).route && s?.adaptive!==false && s?.mode!=='self'
+    const activePlan = s => automatic(s) || (s && s.adaptive!==false && ['auto','chain'].includes(s.mode||'auto'))
     const ID = 'dsh-pool-fence'
     // Conversation tab lives in the same client module and shares the settings form.
     const surfaceCss = [
@@ -595,7 +596,7 @@ window.__ModuleLoader__.load({
           const stat = (value,label,tip)=>h("div",{className:"stat",title:tip},h("b",null,value),h("span",null,label))
           const child = summary(state,id).origin === 'subagent'
           const enabled = list(settings?.enabledSessions).includes(id)
-          const mode = !settings ? '分组设置不可用' : child ? '以当前子会话为起点' : enabled ? '已勾选双池 · '+(economyOn(settings) ? '主会话 → 执行池' : (modes[settings.mode || 'auto'] || '档位未知')) : '当前未勾选双池'
+          const mode = !settings ? '分组设置不可用' : child ? '以当前子会话为起点' : enabled ? '已勾选双池 · '+(automatic(settings) ? planOf(settings).path : (modes[settings.mode || 'auto'] || '档位未知')) : '当前未勾选双池'
           return h('div',{className:'pfleet'},h('style',null,style),h('div',{className:'pfwrap'},
             h('div',{className:'row'},h('h2',null,TITLE),h('span',{className:'dim'},mode+(enabled&&activePlan(settings)?' · 当前'+planOf(settings).label:'')),
               h('span',{className:'grow'}),data && h('time',null,clock(data.stamp)),
@@ -802,13 +803,14 @@ window.__ModuleLoader__.load({
               h('span', { className: 'pf-hint' }, pending ? '保存中…' : checked ? '本会话 · 开' : '本会话 · 关'),
               h('span', { className: 'pf-track', 'aria-hidden': true })),
             h('button', { type: 'button', className: 'pf-menu-mode', disabled, 'aria-expanded': openModes,
-              'aria-label': '选择双池模式，当前' + plan.label, title: '展开选择性能优先、平衡或经济优先', onClick: () => { if (!disabled) setOpenModes(value => !value) } },
-              h('span', { className: 'pf-menu-mode-label' }, '模式'),
+              'aria-label': '选择双池模式，当前' + plan.label, title: '性能 / 外包 / 经济 · 所有已开启会话共用；外包：完整任务 可直达高级池并产生费用', onClick: () => { if (!disabled) setOpenModes(value => !value) } },
+              h('span', { className: 'pf-menu-mode-label' }, settings.value?.mode==='self'?'停派':settings.value?.adaptive===false?'预设':'模式'),
               h('span', { className: 'pf-menu-mode-value' }, plan.label),
               h('span', { className: 'pf-menu-chevron', 'aria-hidden': true }))),
           openModes && h('div', { className: 'pf-menu-prefs', role: 'group', 'aria-label': '双池选模偏好' },
-            plans.map(p => h('button', { type: 'button', key: p.id, className: 'pf-pref', disabled, title: p.short,
-              'aria-label': '双池模式：' + p.label, 'aria-pressed': plan.id === p.id, onClick: () => chooseStrategy(p.id) }, p.label))))
+            plans.map(p => h('button', { type: 'button', key: p.id, className: 'pf-pref', disabled, title: p.hint+' 所有已勾选会话共用。',
+              'aria-label': '双池模式：' + p.label, 'aria-pressed': plan.id === p.id, onClick: () => chooseStrategy(p.id) }, p.label))),
+          checked && plan.id==='outsource' && automatic(settings.value) && h('div',{style:{padding:'4px 12px 8px',fontSize:'12px',lineHeight:1.5}},'外包：完整任务 · 原文直达高级池，可能计费。普通续聊先交给主模型。'))
       }
       function Panel() {
         return h('div', { className:'pf-main' },
@@ -847,9 +849,9 @@ window.__ModuleLoader__.load({
         for (const tier of ['low', 'high']) for (const route of current[tier]) assigned.set(key(route), tier)
         const duplicate = assigned.size !== current.low.length + current.high.length
         const savedMode = settings.value?.mode ?? 'auto'
-        const economy = economyOn(settings.value), directPlan = settings.value?.strategy==='economy'
-        const mode = economy ? 'low' : savedMode
-        const suspended = value => economy && !['self','low'].includes(value)
+        const plan=planOf(settings.value), overlay=automatic(settings.value), economy=overlay && plan.id==='economy'
+        const mode = overlay ? plan.route : savedMode
+        const suspended = value => overlay && !['self',plan.route].includes(value)
         const locked = saving || changing || !settings.writable
         const adaptive = settings.value?.adaptive !== false
         const rescue = settings.value?.failover !== false
@@ -882,8 +884,6 @@ window.__ModuleLoader__.load({
         const stale = changed && fingerprint !== draft.base && !saving
         const allowed = native?.enabled ? native.allowedModels ?? [] : []
         const authorized = new Set(allowed.map(key))
-        const plan=planOf(settings.value)
-        const smart=activePlan(settings.value)
         function routeChoice(tier,label,last=false) {
           const field=(last?'last':plan.id)+(tier==='high'?'High':'Low'), saved=settings.value?.[field]||''
           const routes=(settings.value?.[tier]||[]).filter(r=>authorized.has(key(r)))
@@ -928,12 +928,12 @@ window.__ModuleLoader__.load({
         if (depth === 1 && ['auto', 'chain'].includes(mode)) notices.push('当前深度为 1，仅主 Agent 能派活。要让高级池继续派活，请把原生最大递归深度设为 2。')
         if (!native?.enabled) notices.push('请在「内置 → 子智能体」开启模型选择并授权所需路由。')
         else if (missing) notices.push(`${missing} 条池内路由未获原生显式选模授权。请在「内置 → 子智能体」勾选对应模型。`)
-        if (economy && !current.low.some(r=>authorized.has(key(r)))) notices.push('经济优先没有可用的已授权执行池模型。请检查分组与授权，不会改派高级池。')
+        if (overlay && plan.low && !current.low.some(r=>authorized.has(key(r)))) notices.push('缺少已授权的执行池模型。请检查分组与授权，不会跨池。')
         else if (economy && current.low.filter(r=>authorized.has(key(r))).length===1) notices.push('执行池只有一条已授权路由。同模型接力不保证换上游，建议再选一条独立额度的备用路由。')
         else if (!current.low.length && ['low', 'auto', 'chain'].includes(mode)) notices.push('执行池为空，无法派给执行池。')
         if (!current.high.length && ['high', 'auto', 'chain'].includes(mode)) notices.push('高级池为空，无法派给高级池。')
-        if (adaptive && ['auto','chain'].includes(mode) && !current.high.some(r=>authorized.has(key(r)))) notices.push('无原生授权的高级模型。复杂任务需自行处理或报告阻塞，不会自动降到执行池。')
-        if (!economy && (unlisted || !native?.defaultModel)) notices.push('原生默认模型不在执行池内，主 Agent 派活需明确指定渠道及模型。')
+        if (adaptive && ['auto','chain','high'].includes(mode) && !current.high.some(r=>authorized.has(key(r)))) notices.push('无原生授权的高级模型，请先分组并授权，不会降到执行池。')
+        if (!overlay && (unlisted || !native?.defaultModel)) notices.push('原生默认模型不在执行池内，主 Agent 派活需明确指定渠道及模型。')
         function row(route) {
           const id = key(route)
           const tier = assigned.get(id) ?? ''
@@ -955,6 +955,21 @@ window.__ModuleLoader__.load({
           h('div', { className: 'pf-callout' }, h('b',null,'会话开关'),
             h('span',{className:'pf-muted'}, '输入框右下角 → 模型菜单 → 双池智能协作'),
             h('span',{className:'pf-count'},'已开启 '+list(settings).length+' 个会话')),
+          h('h2', null, '协作模式'),
+          h('div',{className:'pf-box'},
+            tick('启用智能分派','adaptive',adaptive,'模式对所有已开启的主会话生效。请在任务结束后切换；0 档始终停派。'),
+            h('div',{className:'pf-strategies',role:'group','aria-label':'选模偏好'},plans.map(p=>
+              button([h('b',{key:'label'},p.label),h('span',{key:'short'},p.short)],()=>p.id===plan.id?undefined:option('strategy',p.id),
+                {key:p.id,className:'pf-strategy','aria-label':p.label,'aria-pressed':p.id===plan.id,disabled:locked}))),
+            h('div',{className:'pf-caption pf-muted',role:'status'},!adaptive?'智能分派已关闭，当前仅按手动档位；模式仅预设。':savedMode==='self'?'0 档禁止派单，先选自动恢复。':plan===legacy?'旧平衡 · 兼容模式':plan.path+' · '+plan.label+' · 点击即保存'),
+            h('div',{className:'pf-rules'},
+              h('div',null,h('b',null,'主模型 A'),h('span',null,plan.lead)),
+              plan.high && h('div',null,h('b',null,'高级池 B'),h('span',null,plan.high)),
+              plan.low && h('div',null,h('b',null,'执行池 C'),h('span',null,plan.low))),
+            h('div',{className:'pf-caption pf-muted'},plan.hint),
+            h('details',{className:'pf-routebox'},h('summary',null,plan.label+' · 池内首选模型（可选）'),
+              h('div',{className:'pf-routegrid'},plan.high && routeChoice('high','高级池首选'),plan.low && routeChoice('low','执行池首选')),
+              h('div',{className:'pf-muted'},draft?'先保存或放弃分组修改，再选择首选模型。':'每种模式独立保存，只列已入池且原生授权的模型。直达未设首选时按池内可用顺序选择；不跨池。'))),
           h('h2', null, '协作档位'),
           h('div', { className: 'pf-box' },
             h('div', { className: 'pf-presets', role: 'group', 'aria-label': '协作档位' },
@@ -962,33 +977,24 @@ window.__ModuleLoader__.load({
                 h('span', { key: 'title' }, title)], () => selectMode(value), { key: value, 'aria-label': label + ' · ' + title,
                 'aria-pressed': value === mode, disabled: locked || suspended(value), className: 'pf-preset' }))),
             h('div', { className: 'pf-caption pf-muted', role: 'status' }, modeMessage || '点击即保存 · 新会话默认关闭，不强制创建子代理。'),
-            h('div', { className: 'pf-caption' }, economy ? '经济优先固定直派执行池，0 档仍可停派。切回其他偏好或关闭智能分派，恢复原档位：'+(modes.find(m=>m[0]===savedMode)?.[1]||'自动')+(savedMode==='auto'?'':' 档')+'。' : descriptions[mode])),
-          h('h2', null, '智能分派'),
-          h('div',{className:'pf-box'},
-            tick('启用智能分派','adaptive',adaptive,'经济优先固定直派执行池，0 档除外。性能优先与平衡在自动或 3 档生效。'),
-            h('div',{className:'pf-strategies',role:'group','aria-label':'选模偏好'},plans.map(p=>
-              button([h('b',{key:'label'},p.label),h('span',{key:'short'},p.short)],()=>p.id===plan.id?undefined:option('strategy',p.id),
-                {key:p.id,className:'pf-strategy','aria-label':p.label,'aria-pressed':p.id===plan.id,disabled:locked}))),
-            h('div',{className:'pf-caption pf-muted',role:'status'},!adaptive?'智能分派已关闭，当前只按协作档位限制路径；下方偏好仅预设。':savedMode==='self'?'0 档禁止派单，下方偏好已保留。':!smart?'当前使用手动档，切到自动或 3 档可启用该偏好。':economy?'经济优先 · 仅主会话 → 执行池。设置对所有已开启双池的会话生效。':'当前：'+plan.label+' · 已开启双池的会话共用，点击即保存，从下次派单生效。'),
-            h('div',{className:'pf-rules'},
-              h('div',null,h('b',null,directPlan?'主模型 · 负责人':'高级池'),h('span',null,directPlan?plan.lead:plan.high)),
-              h('div',null,h('b',null,directPlan?'执行池 · 按工单执行':'执行池 · 仅限简单、可验收'),h('span',null,plan.low))),
-            h('div',{className:'pf-caption pf-muted'},directPlan?'主任模式：主模型只做初始计划和派单，不读文件、不看截图、不运行命令；最终验收也由执行池小模型独立完成（禁写改/跑命令）。子代理自动使用目标模型支持的最高思考档位（如 max/high，不支持则不传）。中转站 402 可尝试同模型新会话接力一次，再用同池已授权备用，合计最多 3 棒。收到【验收结论】通过后才能交付，不通过则派返工再验收。主模型不轮询 list_agents，wait_agent 需长等待。主模型可用 interrupt_agent 停止子代理；对话标题栏有「停止全部」按钮。':'中等、复杂或待定任务不会降级。清单核对只做逐项比对，最终判断留在上级。'+(mode==='chain'?'3 档下主会话不直派执行池。':'')),
-            h('details',{className:'pf-routebox'},h('summary',null,plan.label+' · 池内首选模型（可选）'),
-              h('div',{className:'pf-routegrid'},!directPlan && routeChoice('high','高级池首选'),routeChoice('low','执行池首选')),
-              h('div',{className:'pf-muted'},draft?'先保存或放弃分组修改，再选择首选模型。':directPlan?'经济优先只用已分组且已授权的执行池模型，无可用路由时报告阻塞。原高级池首选不参与。':'每种偏好独立保存，仅列已分组且已获原生授权的模型。未指定或冷却时按任务选择。'))),
+            h('div', { className: 'pf-caption' }, overlay ? plan.label+'固定路径 '+plan.path+'。0 档可暂停；关闭智能分派后恢复原手动档位：'+(modes.find(m=>m[0]===savedMode)?.[1]||'自动')+'。' : descriptions[mode])),
           h('h2', null, '最后备用模型'),
           h('div',{className:'pf-box'},
             h('div',{className:'pf-routegrid'},routeChoice('high','高级池最后备用',true),routeChoice('low','执行池最后备用',true)),
             h('div',{className:'pf-caption pf-muted'},'每池可选一个，所有策略共用。只在同池没有其他可用授权模型时使用，优先级低于首选和普通备用。若与首选重复，按最后备用处理。经济模式仍不使用高级池。')),
+          h('h2', null, '浏览器与视觉验收'),
+          h('div',{className:'pf-box'},
+            h('label',{className:'pf-row'},'经济模式 · 授权协作', h('select',{'aria-label':'浏览器授权协作',value:settings.value?.browserReview||'off',disabled:locked,onChange:e=>option('browserReview',e.target.value)},
+              [['off','关闭（默认）'],['chrome','Google Chrome'],['edge','Microsoft Edge']].map(([v,t])=>h('option',{key:v,value:v},t)))),
+            h('div',{className:'pf-caption pf-muted'},'仅处理子代理完成回执。每轮可请求一次指定应用的原生访问（可能启动浏览器），由 DSH 管理授权。主任可核对回执指定的工作区截图；不开放任意脚本、系统键鼠或代替独立验收。')),
           h('h2', null, '协作保护'),
           h('div', { className: 'pf-box' },
-            h('label',{className:'pf-row'},'经济模式并发上限', h('select',{'aria-label':'经济模式并发上限',value:settings.value?.economyParallel||'4',disabled:locked,onChange:e=>option('economyParallel',e.target.value)},
+            h('label',{className:'pf-row'},'执行池并发上限', h('select',{'aria-label':'执行池并发上限',value:settings.value?.economyParallel||'4',disabled:locked,onChange:e=>option('economyParallel',e.target.value)},
               ['1','2','3','4','5','6','7','8','native'].map(v=>h('option',{key:v,value:v},v==='native'?'跟随原生':v+' 个')))),
-            h('div',{className:'pf-caption pf-muted'},'默认每个主会话同时派 4 个，按回执补位。经济模式下同一文件避免并写；终端命令或脚本写入不受文件互斥保护。'),
+            h('div',{className:'pf-caption pf-muted'},'经济和外包默认同时派 4 个执行者。外包的 B 另占一个原生名额。文件工具避免并写，命令与脚本写入不受互斥保护。'),
             tick('额度不足时切换同池模型','failover',rescue,'允许自动同池接力或换模，可能更换渠道并产生费用。锁定模型请用【固定模型】。'),
-            h('label',{className:'pf-row'},'经济模式 · 中转站 402 接力', h('select',{'aria-label':'中转站 402 接力',value:settings.value?.gatewayRetry||'preferred',disabled:locked||!rescue,onChange:e=>option('gatewayRetry',e.target.value)},
-              [['preferred','仅经济首选'],['all','全部执行池路由'],['off','关闭同模型接力']].map(([v,t])=>h('option',{key:v,value:v},t)))),
+            h('label',{className:'pf-row'},'执行池 · 中转站 402 接力', h('select',{'aria-label':'中转站 402 接力',value:settings.value?.gatewayRetry||'preferred',disabled:locked||!rescue,onChange:e=>option('gatewayRetry',e.target.value)},
+              [['preferred','仅本模式执行池首选'],['all','全部执行池路由'],['off','关闭同模型接力']].map(([v,t])=>h('option',{key:v,value:v},t)))),
             h('div',{className:'pf-caption pf-muted'},'每张工单允许一次同模型新会话接力，不能保证更换上游。90 秒内两个不同子会话报 402 时暂停该路由。未选中的路由遇 402 即暂停；恢复后在主会话单独发送「继续」先试一单。'),
             tick('交接约束校验','integrity',strict,'逐层保留【必保】【验收】【原样】。回报还会核对原样值和带单位的数值。'),
             h('label',{className:'pf-row'},'无进展预警', h('select',{'aria-label':'无进展预警',value:settings.value?.stallMinutes||'5',disabled:locked,onChange:e=>option('stallMinutes',e.target.value)},

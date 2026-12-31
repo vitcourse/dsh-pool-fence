@@ -17,7 +17,7 @@ export async function run(){
   assert.equal(returnCheck("【原样】x=02","x=2").exact.length,1)
   let tests=0
   async function scenario(opt={}){
-    const cfg={strategy:val(opt.economy?'economy':'balanced'),adaptive:val(true),failover:val(true),integrity:val(true),stallMinutes:val("5"),abortStalled:val(!!opt.abort),mode:val("auto")}
+    const cfg={strategy:val(opt.strategy || (opt.economy?'economy':'balanced')),adaptive:val(true),failover:val(true),integrity:val(true),stallMinutes:val("5"),abortStalled:val(!!opt.abort),mode:val("auto")}
     const agents=new Map(), log=[], context=[], events={}, cleanup=[]
     let t=1_000, on=true, selected=opt.high?c:a, swaps=0, interrupts=0
     const parent={id:"lead",session:{header:{id:"lead"},ownEvents:()=>[]}}
@@ -66,7 +66,7 @@ export async function run(){
       tests++
     }finally{cleanup.forEach(f=>f())}
   }
-  for (const o of [{ok:true,economy:true},{economy:true,high:true},{economy:true,legacy:true},{ok:true},{ok:true,high:true},{usage:{inputTokens:8}},{limit:true},{tool:true},{text:true},{pause:true},{none:true},{external:true},{fixed:true},{cancel:true},{stop:true},{disable:true},{badRoute:true},{slow:true},{slow:true,abort:true},{slow:true,abort:true,pause:true},{slow:true,abort:true,text:true},{slow:true,abort:true,tool:true}])await scenario(o)
+  for (const o of [{ok:true,high:true,strategy:'outsource'},{ok:true,high:true,strategy:'performance'},{ok:true,economy:true},{economy:true,high:true},{economy:true,legacy:true},{ok:true},{ok:true,high:true},{usage:{inputTokens:8}},{limit:true},{tool:true},{text:true},{pause:true},{none:true},{external:true},{fixed:true},{cancel:true},{stop:true},{disable:true},{badRoute:true},{slow:true},{slow:true,abort:true},{slow:true,abort:true,pause:true},{slow:true,abort:true,text:true},{slow:true,abort:true,tool:true}])await scenario(o)
   return {scenarios:tests,realModelCalls:0}
 }
 
@@ -77,7 +77,7 @@ export async function run(){
 export async function runRelay(){
   const a={provider:"workbuddy",model:"kimi-k3.2-flash"}, b={provider:"workbuddy",model:"deepseek-v4.1-flash"}, c={provider:"openai-codex",model:"gpt-6.3-astra"}
   const d={provider:"qoder",model:"bare"}
-  const pool=compile({low:[a,b,d],high:[c]})
+  const extra={provider:'alternate',model:'large'},pool=compile({low:[a,b,d],high:[c,extra]})
   const val=x=>({get:()=>x})
   const q402={status:402,code:"PI_AI_ERROR",message:"402: {\"message\":\"workbuddy 上游失败：积分已耗尽（http 429）（code 14018）。…额度已用尽…\"}"}
   let tests=0, asserts=0
@@ -85,7 +85,7 @@ export async function runRelay(){
   const eq=(x,y,m)=>{assert.equal(x,y,m);asserts++}
 
   async function scenario(opt={}){
-    const cfg={strategy:val(opt.economy===false?'balanced':'economy'),adaptive:val(true),failover:val(opt.failover!==false),integrity:val(true),stallMinutes:val('5'),abortStalled:val(false),mode:val('auto'),economyHigh:val(''),economyLow:val('')}
+    const cfg={strategy:val(opt.strategy || (opt.economy===false?'balanced':'economy')),adaptive:val(true),failover:val(opt.failover!==false),integrity:val(true),stallMinutes:val('5'),abortStalled:val(false),mode:val('auto'),economyHigh:val(''),economyLow:val('')}
     const agents=new Map(), starts=[], log=[], events={}, cleanup=[], relayHooks=[], contexts=[]
     let on=true, selected=opt.high?c:a
     const parent={id:'lead',status:'running',steer:m=>log.push(m),followup:m=>log.push(m),session:{header:{id:'lead'},ownEvents:()=>opt.parentEvents||[]}}
@@ -156,6 +156,7 @@ export async function runRelay(){
     return {starts:starts.length,log:log.length}
   }
 
+  await scenario({strategy:'outsource',high:true,allowed:[a,b,c,extra],expectNoStart:true})
   await scenario({expectRelay:true,emitStart:true})
   await scenario({expectRelay:true,namesOf:null})           // no namesOf -> falls back to agent id
   await scenario({expectNoStart:true,fixed:true})            // locked model: never relay

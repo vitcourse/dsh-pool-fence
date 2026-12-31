@@ -1,6 +1,7 @@
 // Per-root economy admission. No background model calls, queues or persisted prompts.
 import path from 'node:path'
-import { depthOf, liveMode, routeKey, SPAWN } from './policy.js'
+import { depthOf, liveMode, sendsWork, routeKey, SPAWN } from './policy.js'
+import { classify } from './dispatch.js'
 import { FILE_TOOLS, touchedFiles } from './relay.js'
 
 const resume = /^(?:请)?(?:继续(?:执行|任务|派单)?|恢复执行|重试|额度已恢复|已充值)[。！!]?$/u
@@ -21,8 +22,14 @@ const BURST_MS = 90_000
 
 export function createAdmission(ctx, { config, live, applies, now = Date.now }) {
   const roots = new WeakMap()
-  const economy = agent => liveMode(config) === 'economy' && depthOf(agent) === 0 && applies(agent)
+  const economy = agent => sendsWork(liveMode(config),agent) && applies(agent)
+  const shares = agent => liveMode(config)==='outsource' && depthOf(agent)===0 && applies(agent)
+  function owner(parent) {
+    if (depthOf(parent)!==1) return parent
+    try { return ctx.subagents.rootOf(parent) || parent } catch { return ctx.agents.get(parent.session.header.parentSession) || parent }
+  }
   const state = parent => {
+    parent=owner(parent)
     if (!roots.has(parent)) roots.set(parent, { holds: new Map(), pending: new Set(), failed: new Map(), strikes: new Map() })
     return roots.get(parent)
   }
@@ -36,15 +43,16 @@ export function createAdmission(ctx, { config, live, applies, now = Date.now }) 
     // DSH can reserve a native slot before subagent/start. Do not count it twice.
     // Keep a floor for slots already occupied when each dispatch began (e.g. after reload).
     const pending = state(parent).pending
-    let count = Math.max(active + pending.size, native?.running || 0)
+    const coordinator=depthOf(parent)===1 ? 1 : 0
+    let count = Math.max(active + pending.size, (native?.running || 0)-coordinator)
     for (const p of pending) count = Math.max(count, p.floor)
-    return { count, max: Math.min(configured, native?.limit ?? Infinity) }
+    return { count, max: Math.min(configured, Math.max(0,(native?.limit ?? Infinity)-coordinator)) }
   }
   // Only the explicitly selected economy preference is considered a gateway by default.
   function gateway(s, route) {
     if (!economy(s.parent) || s.tier !== 'low' || !config.failover.get()) return false
     const scope = config.gatewayRetry?.get() ?? 'preferred'
-    return scope === 'all' || (scope === 'preferred' && !!routeKey(route) && config.economyLow?.get() === routeKey(route))
+    return scope === 'all' || (scope === 'preferred' && !!routeKey(route) && (liveMode(config)==='outsource' ? config.outsourceLow : config.economyLow)?.get() === routeKey(route))
   }
   // Count distinct settled child sessions, never streaming attempts, retries or siblings on other routes.
   function settled402(s, route) {
@@ -61,7 +69,7 @@ export function createAdmission(ctx, { config, live, applies, now = Date.now }) 
     if (economy(s.parent)) state(s.parent).holds.set(routeKey(route), 'blocked')
   }
   function resumeFromUser(parent, text) {
-    if (!economy(parent) || !resume.test(text.trim())) return []
+    if ((!economy(parent) && !shares(parent)) || !resume.test(text.trim())) return []
     const keys = []
     for (const [key, status] of state(parent).holds) if (status === 'blocked') {
       state(parent).strikes.delete(key)
@@ -71,7 +79,7 @@ export function createAdmission(ctx, { config, live, applies, now = Date.now }) 
   }
   // A half-open route may only be tried by an explicit new parent dispatch, never a relay.
   function blocked(parent, route, automatic = false) {
-    if (!economy(parent) || !config.failover.get()) return false
+    if ((!economy(parent) && !shares(parent)) || !config.failover.get()) return false
     const status = state(parent).holds.get(routeKey(route))
     return !!status && (automatic || status !== 'ready')
   }
@@ -85,6 +93,7 @@ export function createAdmission(ctx, { config, live, applies, now = Date.now }) 
     for (const p of data.pending) if (p.key === key && (!p.name || p.name === s.name)) {
       data.pending.delete(p)
       if (p.probe && data.holds.get(key) === p) { s.probe = p; data.holds.set(key, s) }
+      s.verifying=p.verifying
       if (p.handoff) s.handoff = p.handoff
       for (const f of p.files) s.owned.add(f)
       break
@@ -95,7 +104,7 @@ export function createAdmission(ctx, { config, live, applies, now = Date.now }) 
     if (s.probe && state(s.parent).holds.get(s.probe.key) === s) state(s.parent).holds.delete(s.probe.key)
   }
   function end(s, reason) {
-    const data = roots.get(s.parent)
+    const data = roots.get(owner(s.parent))
     if (!data) return
     if (s.probe && data.holds.get(s.probe.key) === s) {
       if (reason === 'completed') success(s)
@@ -117,7 +126,7 @@ export function createAdmission(ctx, { config, live, applies, now = Date.now }) 
   function relaySettled(s) {
     // A timeout, cancellation or late end must not leave a permanent pending notice.
     s.relayDone = true
-    const row = roots.get(s.parent)?.failed.get(s.agent.id)
+    const row = roots.get(owner(s.parent))?.failed.get(s.agent.id)
     if (row && row.run === s.run && !live.has(s.agent.id)) rememberFailure(s)
   }
   function conflict(parent, files, self) {
@@ -142,8 +151,10 @@ export function createAdmission(ctx, { config, live, applies, now = Date.now }) 
     const other = conflict(parent, files)
     if (other) return { reason: overlap(other) }
     const { count, max } = limit(parent)
+    const verifying=liveMode(config)==='economy' && classify(prompt,'economy').kind==='最终验收'
+    if ((verifying && count>0) || children(parent).some(s=>s.verifying) || [...data.pending].some(p=>p.verifying)) return { reason:'最终验收须单独进行，先等当前批次和接力结束，不能并派施工。' }
     if (count >= max) return { reason: `执行池并发已满（上限 ${max}）。本单尚未启动，等待在途回执再派；不要轮询或立即重试。` }
-    const p = { key, name, files, handoff, floor:count + 1, probe: config.failover.get() && data.holds.get(key) === 'ready' }
+    const p = { key, name, files, handoff, verifying, floor:count + 1, probe: config.failover.get() && data.holds.get(key) === 'ready' }
     data.pending.add(p)
     if (p.probe) data.holds.set(key, p)
     return { release() {
@@ -183,12 +194,12 @@ export function createAdmission(ctx, { config, live, applies, now = Date.now }) 
     const data = state(parent), { count, max } = limit(parent)
     const entries = config.failover.get() ? [...data.holds.values()] : []
     return [
-      `经济模式并发：${count}/${Number.isFinite(max) ? max : '原生上限'}，先安排关键路径，按空位分批派发。`,
+      `${depthOf(parent)===1?'外包执行池':'经济模式'}并发：${count}/${Number.isFinite(max) ? max : '原生上限'}，先安排关键路径，按空位分批派发。`,
       [...data.strikes.values()].some(v=>now()-v.at<BURST_MS) ? '发现单个中转站 402，尚不能认定整条路由耗尽。以接力通知为准，不要手动重复派单。' : '',
       entries.includes('blocked') ? 'HTTP 402：故障路由暂停，不会定时重试。没有其他授权路由时报告阻塞，不要等已失败的代理；额度恢复后请用户在主会话单独发送「继续」。' : '',
       entries.includes('ready') ? '故障路由只允许先派一单核对现场，确认恢复后再并行。' : '',
       data.failed.size ? '近期异常退出（非完成证明）：' + [...data.failed.values()].map(v=>v.text).join('；') + '。先核对在途接力与磁盘现状；继续原代理、另派接手只能二选一。' : '',
     ].filter(Boolean).join('\n')
   }
-  return { start, end, hold, gateway, settled402, relaySettled, blocked, success, resumeFromUser, claim, execute, reserve, hint, handedOff: s => roots.get(s.parent)?.failed.delete(s.agent.id) }
+  return { busy:parent=>economy(parent) && limit(parent).count>0, start, end, hold, gateway, settled402, relaySettled, blocked, success, resumeFromUser, claim, execute, reserve, hint, handedOff: s => roots.get(owner(s.parent))?.failed.delete(s.agent.id) }
 }

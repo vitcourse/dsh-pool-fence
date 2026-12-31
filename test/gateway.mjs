@@ -9,24 +9,26 @@ const high={provider:'director',model:'large'}, otherHigh={provider:'spare',mode
 const refusal={status:402,code:'QUOTA',message:'insufficient_balance https://billing.invalid/private'}
 const val=x=>({get:()=>x})
 
-function fixture({routes=[a,b,high],scope='preferred',preference=a,lastLow,lastHigh,failover=true,parallel='4'}={}) {
-  const config={mode:val('auto'),adaptive:val(true),strategy:val('economy'),failover:val(failover),integrity:val(true),
-    lastLow:val(lastLow?routeKey(lastLow):''),lastHigh:val(lastHigh?routeKey(lastHigh):''),economyLow:val(routeKey(preference)),economyParallel:val(parallel),gatewayRetry:val(scope),stallMinutes:val('5')}
+function fixture({outsource=false,routes=[a,b,high],scope='preferred',preference=a,lastLow,lastHigh,failover=true,parallel='4'}={}) {
+  const config={mode:val('auto'),adaptive:val(true),strategy:val(outsource?'outsource':'economy'),failover:val(failover),integrity:val(true),
+    lastLow:val(lastLow?routeKey(lastLow):''),lastHigh:val(lastHigh?routeKey(lastHigh):''),outsourceLow:val(outsource?routeKey(preference):''),economyLow:val(outsource?'':routeKey(preference)),economyParallel:val(parallel),gatewayRetry:val(scope),stallMinutes:val('5')}
   let stamp=1000, seq=0, beforeResolve, selected=routes
   const agents=new Map(), h={}, starts=[], notes=[], cleanup=[], contexts=[]
   const lead={id:'lead',session:{header:{id:'lead'},ownEvents:()=>[]},status:'running',steer:m=>notes.push(m)}
-  agents.set(lead.id,lead)
+  const root=outsource?{id:'main',session:{header:{id:'main'},ownEvents:()=>[]}}:lead
+  if(outsource){lead.session.header={id:'lead',origin:'subagent',delegationDepth:1,parentSession:root.id};lead.model={current:()=>high};lead.session.ownEvents=()=>[{type:'subagent/descriptor',data:{mode:'continuable',provider:'spawn'}},{type:'model/selection',data:high}]}
+  agents.set(root.id,root);agents.set(lead.id,lead)
   const emit=(who,type,data)=>{ if(who.history)who.history.push({type,data}); h['session/event'](who.session,{type,data}) }
   const order=(who,prompt)=>emit(who,'user/message',{source:{kind:'agent-message',senderSessionId:lead.id},content:[{type:'text',text:'Agent lead sent a message: '+prompt}]})
   const spawn=(route=a,prompt=ordered,name='task-'+(++seq))=>{
     const history=[],id='id-'+name
-    const x={id,name,history,session:{header:{id,parentSession:lead.id,origin:'subagent',delegationDepth:1},ownEvents:()=>history},
+    const x={id,name,history,session:{header:{id,parentSession:lead.id,origin:'subagent',delegationDepth:outsource?2:1},ownEvents:()=>history},
       model:{current:()=>route},inbox:{nextStep:[],nextTurn:[]},status:'running'}
     agents.set(id,x);h['subagent/start']({id,provider:'spawn',local:true,runId:id,parentSessionId:lead.id});order(x,prompt)
     return x
   }
   const ctx={agents:{get:id=>agents.get(id)},get:()=>({allowedRoutes:()=>selected}),on:(k,v)=>h[k]=v,effect:fn=>cleanup.push(fn()),
-    systemPrompt:{context:p=>contexts.push(p),getContextOrder:()=>0},subagents:{rootOf:()=>lead,namesOf:x=>({self:x.name}),
+    systemPrompt:{context:p=>contexts.push(p),getContextOrder:()=>0},subagents:{rootOf:()=>root,capacityOf:()=>({running:outsource?1:0,limit:8}),namesOf:x=>({self:x.name}),
       async startActivation(spec){
         const worker=spawn(spec.agentOptions,spec.prompt[0].text,spec.name)
         starts.push({worker,spec});return {childId:worker.id,name:worker.name}
@@ -41,7 +43,7 @@ function fixture({routes=[a,b,high],scope='preferred',preference=a,lastLow,lastH
   const tool=x=>emit(x,'tool/call',{name:'write',arguments:JSON.stringify({file_path:'module.js'})})
   const user=(text,who=lead)=>emit(who,'user/message',{source:{kind:'user'},content:[{type:'text',text}]})
   const dispatch=async name=>h['tools/execute']({agent:lead,name:'subagent',arguments:{name,prompt:ordered,...a}},async()=>{await Promise.resolve();return {child:spawn(a,ordered,name)}})
-  return {spawn,starts,notes,mod,finish,fail,turn,end,tool,user,dispatch,lead,blocked:()=>mod.cooling(lead,a),hint:()=>contexts[0].text({agent:lead}),
+  return {spawn,starts,notes,mod,finish,fail,turn,end,tool,user,dispatch,lead,root,blocked:()=>mod.cooling(lead,a),hint:()=>contexts[0].text({agent:lead}),
     advance:ms=>stamp+=ms,allow:list=>selected=list,onResolve:fn=>beforeResolve=fn,clear:()=>cleanup.forEach(fn=>fn())}
 }
 
@@ -118,6 +120,20 @@ export async function run(){
     assert.equal(x.mod.preferred(x.lead,pool,'low'),undefined)
     x.allow([a,high]);assert.equal(guard(a),undefined);assert.equal(guard(high),undefined)
     assert.equal(x.mod.preferred(x.lead,pool,'low'),a)
+  })
+  await check({outsource:true,routes:[a,b,high],lastLow:b},async x=>{
+    const old=x.spawn();x.tool(old);await x.fail(old)
+    assert.equal(x.starts.length,1);assert.equal(x.starts[0].spec.parent,x.lead);assert.deepEqual(x.starts[0].spec.agentOptions,a)
+    await x.fail(x.starts[0].worker);assert.equal(x.starts[1].spec.agentOptions.provider,b.provider);assert.equal(x.blocked(),true)
+    assert.equal(x.mod.cooling(x.root,a),true);x.user('继续',x.root);assert.equal(x.blocked(),false)
+  })
+  await check({outsource:true,parallel:'1'},async x=>{
+    assert.match(x.hint(),/外包执行池并发：0\/1/)
+    const r=await Promise.all([x.dispatch('one'),x.dispatch('two')]);assert.equal(r.filter(x=>x.child).length,1);assert.equal(r.filter(x=>x.isError).length,1)
+  })
+  await check({outsource:true,routes:[a,high]},async x=>{
+    await x.fail(x.spawn());await x.fail(x.starts[0].worker);assert.equal(x.blocked(),true);assert.equal(x.starts.length,1)
+    x.user('继续',x.root);const r=await Promise.all([x.dispatch('one'),x.dispatch('two')]);assert.equal(r.filter(v=>v.child).length,1)
   })
   return {cases,realModelCalls:0}
 }

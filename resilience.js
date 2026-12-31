@@ -1,7 +1,7 @@
 import { adaptiveOn, strategyOf, fieldOf, classify } from './dispatch.js'
 import { createAdmission, declaredFiles } from './admission.js'
 import { randomUUID } from 'node:crypto'
-import { access, liveMode, routeKey, depthOf, roleOf, verifiedSwitch, SPAWN } from './policy.js'
+import { access, liveMode, sendsWork, routeKey, depthOf, roleOf, verifiedSwitch, SPAWN } from './policy.js'
 import { missingPins, returnCheck, taskOf, contentOf } from './contract.js'
 import { MAX_RELAYS, originalTask, relayDepth, progressDigest, buildRelayPrompt, relayName, relayNotice } from './relay.js'
 
@@ -18,12 +18,13 @@ function notice() {
   return { id: randomUUID(), role: "user", source: { kind: "dsh-pool-failover", form: "notice", summary: "双池：额度不足，已切换同池备用模型" },
     content: [{ type: "text", text: "双池故障转移：前次请求因额度不足而拒绝，未执行工具。沿用本会话中上级最初派单和全部约束继续；勿重做已完成的工作。回报时注明发生过一次同池换模。" }] }
 }
-const fixed = s => /【固定模型】|\[固定模型\]|禁止换模|不得换模|禁止切换模型|不要换模型|只(?:能|允许)使用指定模型|no[ -]failover/i.test(s)
+export const fixed = s => /【固定模型】|\[固定模型\]|禁止换模|不得换模|禁止切换模型|不要换模型|只(?:能|允许)使用指定模型|no[ -]failover/i.test(s)
 const hasUsage = usage => [usage?.outputTokens,usage?.inputTokens,usage?.cacheReadTokens,usage?.cacheWriteTokens].some(x=>x>0)
 
 export function mountRecovery(ctx,{applies,config,readPools,native,sync,now=Date.now,resolveEffort,onRelayStart,relayGraceMs=15000}) {
   const live = new Map(), cooldown = new WeakMap(), notes = new WeakMap(), tasks = new WeakMap()
   const relays = new Set(), relayLog = []
+  const relayOwners = new Map()
   const admission = createAdmission(ctx, { config, live, applies, now })
   ctx.on('tools/execute', admission.execute, { global:true, prepend:true })
   const stops = new WeakMap()
@@ -71,7 +72,9 @@ export function mountRecovery(ctx,{applies,config,readPools,native,sync,now=Date
     for (let i = 1; taken.has(name) && i <= 25; i++) name = relayName(oldName, depth, '-' + String.fromCharCode(96 + i))
     return name
   }
+  const staging=new WeakMap()
   const recent = agent => {
+    if (staging.has(agent)) return staging.get(agent)
     if (tasks.has(agent)) return tasks.get(agent)
     const rows = agent.session.ownEvents?.() || []
     for (let i=rows.length-1;i>=0;i--) {
@@ -110,7 +113,7 @@ export function mountRecovery(ctx,{applies,config,readPools,native,sync,now=Date
     if (available(agent,pools,tier,new Set(allowed.map(routeKey))).includes(found)) return found
   }
   function candidates(parent,pools,from,task,sameFirst=false,visited=[]) {
-    if (liveMode(config)==='economy' && classify(task,'economy').tier!=='low') return []
+    if (sendsWork(liveMode(config),parent) && classify(task,'economy').tier!=='low') return []
     const routes=ctx.get("subagentModelSelection")?.allowedRoutes()
     const allowed=new Set((routes || []).map(routeKey)), tier=pools.tier(from)
     if (!tier || !allowed.has(routeKey(from)) || !access(parent,pools,liveMode(config)).targets.includes(tier)) return []
@@ -206,6 +209,7 @@ export function mountRecovery(ctx,{applies,config,readPools,native,sync,now=Date
         if(s && msg.source?.kind==="agent-message" && msg.source.senderSessionId===s.parent.id){
           if(s.task)s.dirty=true
           s.task=text
+          if (liveMode(config)==='economy' && classify(originalTask(text),'economy').kind==='最终验收') s.verifying=true
           admission.claim(s,declaredFiles(text))
         }
       }
@@ -236,7 +240,7 @@ export function mountRecovery(ctx,{applies,config,readPools,native,sync,now=Date
   }
   const depthOfOrder = s => Math.max(s.handoff?.depth || 0, relayDepth(s.task))
   function relayable(s,p,allowFirst=false) {
-    return s && s.agent===p.agent && enable(s) && isOn() && !s.manual && !s.stop.aborted && !s.relayStarted && !s.pending && !!s.task && !s.pauses.size &&
+    return s && !(liveMode(config)==='outsource' && depthOf(s.parent)===0) && s.agent===p.agent && enable(s) && isOn() && !s.manual && !s.stop.aborted && !s.relayStarted && !s.pending && !!s.task && !s.pauses.size &&
       (s.dirty || s.prior || (allowFirst && p.step===1 && !hasUsage(p.usage))) &&
       !fixed(s.task) && !fixed(recent(s.parent)) && !fixed(recent(root(s.parent))) && !p.signal.aborted &&
       !s.agent.inbox.nextStep.length && !s.agent.inbox.nextTurn.length && depthOf(s.parent)<native.maxDepth() &&
@@ -246,11 +250,12 @@ export function mountRecovery(ctx,{applies,config,readPools,native,sync,now=Date
     const depth = depthOfOrder(s) + 1
     if (depth > MAX_RELAYS || s.relayStarted || s.stop.aborted) return
     s.relayStarted=true
+    relayOwners.set(s,s.parent)
     const job=relay(s,failure,from,depth,viaGateway).catch(()=>{
       if(s.stop.aborted || lifetime.signal.aborted || !isOn() || get(s.parent.id)!==s.parent || !applies(s.parent))return
       ctx.logger?.warn?.('双池：自动接力失败或启动条件已变化。')
       wakeParent(s.parent, relayNotice({ oldName:s.name||s.agent.id, newName:'', depth, route:'接力未启动，先核对在途工单和授权', reason:failure?.status===402?'HTTP 402':'额度不足', started:false }))
-    }).finally(()=>{ relays.delete(job); admission.relaySettled(s) })
+    }).finally(()=>{ relays.delete(job); relayOwners.delete(s); admission.relaySettled(s) })
     relays.add(job)
   }
   async function relay(s,failure,from,depth,viaGateway) {
@@ -276,7 +281,7 @@ export function mountRecovery(ctx,{applies,config,readPools,native,sync,now=Date
     function choose() {
       if (!active() || live.has(s.agent.id) || s.manual || fixed(recent(s.parent)) || fixed(recent(root(s.parent))) || !(depthOf(s.parent)<native.maxDepth())) return
       const pools = readPools()
-      if (pools.tier(from) !== s.tier || (viaGateway && liveMode(config)!=='economy')) return
+      if (pools.tier(from) !== s.tier || (viaGateway && !sendsWork(liveMode(config),s.parent))) return
       const sameFirst = viaGateway && depth===1 && !s.probe && !s.used && admission.gateway(s,from)
       return candidates(s.parent,pools,from,task,sameFirst,visited)[0]
     }
@@ -330,7 +335,7 @@ export function mountRecovery(ctx,{applies,config,readPools,native,sync,now=Date
     try{
       if(!enable(s) || !isOn())return next()
       const failed = p.config || s.first
-      if (p.reason.failure.status===402 && (admission.gateway(s,failed) || (s.handoff?.viaGateway && liveMode(config)==='economy'))) {
+      if (p.reason.failure.status===402 && (admission.gateway(s,failed) || (s.handoff?.viaGateway && sendsWork(liveMode(config),s.parent)))) {
         // A provider may retry this request. Wait for turn/end AND subagent/end before counting or starting anything.
         const route = { provider:failed.provider, model:failed.model }
         const ok = relayable(s,p,true) && !s.used && routeKey(route)===routeKey(s.first) && routeKey(s.agent.model.current())===routeKey(route)
@@ -445,5 +450,10 @@ export function mountRecovery(ctx,{applies,config,readPools,native,sync,now=Date
     try { return isOn() && (admission.blocked(agent,route) || cool(agent).has(routeKey(route))) }
     catch { return false } // The execution guard will re-check on an admitted tree.
   }
-  return {check,poll,cooling,preferred,available,cancel,relays:relayLog,flush:async()=>{while(relays.size)await Promise.allSettled([...relays])}}
+  function busy(parent) {
+    if (admission.busy(parent) || [...relayOwners.values()].includes(parent)) return true
+    if ([...live.values()].some(s=>s.parent===parent)) return true
+    try { return (ctx.subagents.capacityOf?.(parent)?.running || 0)>depthOf(parent) } catch { return true }
+  }
+  return {check,poll,cooling,preferred,available,cancel,busy,staging,relays:relayLog,flush:async()=>{while(relays.size)await Promise.allSettled([...relays])}}
 }

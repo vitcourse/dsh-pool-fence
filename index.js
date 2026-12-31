@@ -9,7 +9,9 @@ const route = z.object({
 // Only root IDs explicitly selected in the model menu participate. Ignore legacy enabled.
 export const Config = z.object({
   enabledSessions: z.array(z.string().min(1)).default([]).volatile(),
-  strategy: z.union(['performance','balanced','economy']).default('balanced').volatile(),
+  strategy: z.union(['performance','outsource','economy','balanced']).default('economy').volatile(),
+  outsourceHigh: z.string().default('').volatile(),
+  outsourceLow: z.string().default('').volatile(),
   performanceHigh: z.string().default('').volatile(),
   performanceLow: z.string().default('').volatile(),
   balancedHigh: z.string().default('').volatile(),
@@ -21,6 +23,7 @@ export const Config = z.object({
   adaptive: z.boolean().default(true).volatile(),
   failover: z.boolean().default(true).volatile(),
   integrity: z.boolean().default(true).volatile(),
+  browserReview: z.union(['off','chrome','edge']).default('off').volatile(),
   gatewayRetry: z.union(['preferred','all','off']).default('preferred').volatile(),
   economyParallel: z.union(['1','2','3','4','5','6','7','8','native']).default('4').volatile(),
   stallMinutes: z.union(['3','5','10','20']).default('5').volatile(),

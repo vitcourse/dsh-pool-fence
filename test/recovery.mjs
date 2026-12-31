@@ -86,7 +86,7 @@ export async function runRelay(){
 
   async function scenario(opt={}){
     const cfg={strategy:val(opt.economy===false?'balanced':'economy'),adaptive:val(true),failover:val(opt.failover!==false),integrity:val(true),stallMinutes:val('5'),abortStalled:val(false),mode:val('auto'),economyHigh:val(''),economyLow:val('')}
-    const agents=new Map(), starts=[], log=[], events={}, cleanup=[], relayHooks=[]
+    const agents=new Map(), starts=[], log=[], events={}, cleanup=[], relayHooks=[], contexts=[]
     let on=true, selected=opt.high?c:a
     const parent={id:'lead',status:'running',steer:m=>log.push(m),followup:m=>log.push(m),session:{header:{id:'lead'},ownEvents:()=>opt.parentEvents||[]}}
     const childEvents=[{type:'subagent/descriptor',data:{provider:'spawn',mode:'continuable',label:'Render scene'}},{type:'model/selection',data:selected}]
@@ -112,9 +112,9 @@ export async function runRelay(){
         async selectModel(){throw Error('must not swap model on a dirty child')},
       },
       get:name=>name==='subagentModelSelection'?{allowedRoutes:()=>opt.allowed||[a,b,c,d]}:undefined,
-      systemPrompt:{context:e=>{},getContextOrder:()=>100},on:(k,v)=>events[k]=v,effect:f=>cleanup.push(f()),
+      systemPrompt:{context:e=>contexts.push(e),getContextOrder:()=>100},on:(k,v)=>events[k]=v,effect:f=>cleanup.push(f()),
     }
-    const mod=mountRecovery(ctx,{config:cfg,applies:()=>on,readPools:()=>pool,native:{maxDepth:()=>2},sync:()=>{},now:()=>1_000,resolveEffort:async(provider,model)=>({state:'ok',effort:provider==='workbuddy'&&model==='kimi-k3.2-flash'?'max':provider==='workbuddy'?'max':provider==='qoder'?null:'max'}),onRelayStart:h=>relayHooks.push(h)})
+    const mod=mountRecovery(ctx,{config:cfg,applies:()=>on,readPools:()=>pool,native:{maxDepth:()=>2},sync:()=>{},now:()=>1_000,relayGraceMs:opt.timeout?5:1000,resolveEffort:async(provider,model)=>({state:'ok',effort:provider==='workbuddy'&&model==='kimi-k3.2-flash'?'max':provider==='workbuddy'?'max':provider==='qoder'?null:'max'}),onRelayStart:h=>relayHooks.push(h)})
     const emit=(name,payload)=>events[name]({agent,...payload})
     const send=(type,data={},who=agent)=>events['session/event'](who.session,{type,data})
     emit('subagent/start',{id:'child',local:true,parentSessionId:'lead',provider:'spawn',runId:'r1'})
@@ -126,10 +126,16 @@ export async function runRelay(){
     events['agent/request-finish'](p,async()=>undefined)
     if(opt.economy===false||opt.fixed||opt.failover===false||opt.depthMarker)await new Promise(r=>setTimeout(r,10))
     send('turn/end',{turn:1,reason:{kind:'error',error:q402}})
-    emit('subagent/end',{id:'child',runId:'r1',stopReason:'error'})
+    if (opt.stopAll) mod.cancel(parent)
+    if (!opt.timeout) emit('subagent/end',{id:'child',runId:'r1',stopReason:opt.end||'error'})
     agent.status='idle';emit('agent/status',{status:'idle'})
     await mod.flush()
     tests++
+    if (opt.noAlternate) {
+      const status=contexts[0].text({agent:parent})
+      ok(status.includes('无同池备用，未接力')); ok(status.includes('HTTP 402'))
+      eq(log.length,0,'the native settlement already wakes the parent')
+    }
     const spec=starts.at(-1)
     if(opt.expectRelay){
       ok(starts.length===1,'expected one relay activation, got '+starts.length)
@@ -156,7 +162,11 @@ export async function runRelay(){
   await scenario({expectNoStart:true,failover:false})         // failover disabled
   await scenario({expectNoStart:true,depthMarker:true,expectBlockNotice:true}) // already at MAX_RELAYS
   await scenario({expectNoStart:true,work:false})             // zero-output first step: old same-child path only
-  await scenario({expectNoStart:true,allowed:[a,c],expectBlockNotice:false}) // no other same-pool authorized route
+  await scenario({expectNoStart:true,end:'aborted'})
+  await scenario({expectNoStart:true,end:'completed'})
+  await scenario({expectNoStart:true,stopAll:true})
+  await scenario({expectNoStart:true,timeout:true})
+  await scenario({expectNoStart:true,allowed:[a,c],noAlternate:true}) // no other same-pool authorized route
   await scenario({expectNoStart:true,startFails:true,expectBlockNotice:true}) // startActivation fails -> notice, no throw
   return {relayScenarios:tests,asserts,realModelCalls:0}
 }

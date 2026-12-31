@@ -52,15 +52,15 @@ export function apply(ctx, config) {
   }
 
   const resolveEffort = createEffortResolver(ctx)
-  mountStopAll(ctx)
   const recovery = mountRecovery(ctx, {
     applies, config, readPools, native, sync, resolveEffort,
-    onRelayStart: ({ oldId, newId, name }) => {
-      if (!newId) return
-      if (verifierChildren.has(oldId)) { verifierChildren.delete(oldId); verifierChildren.add(newId) }
+    onRelayStart: ({ oldId, newId, name, wasVerifier }) => {
+      if (!newId || (!wasVerifier && !verifierChildren.has(oldId))) return
+      verifierChildren.delete(oldId); verifierChildren.add(newId)
       ctx.logger?.info?.('双池：最终验收子代理已接力为 ' + (name || newId))
     },
   })
+  mountStopAll(ctx, recovery.cancel)
   // Economy dispatch: fill the highest reasoning effort the target model really supports
   // (or drop a caller guess when the model declares none), so models without "max" still start.
   // Runs before the synchronous guard and the tool body; never blocks a call.
@@ -192,7 +192,7 @@ export function apply(ctx, config) {
             if (root && depthOf(root) === 0 && from && verifierChildren.has(from)) {
               const reply = contentOf(msg)
               const m = /(?:【验收结论】|验收结论\s*[:：])\s*(?:\*\*)?\s*(通过|不通过|未通过)/u.exec(reply)
-              finalVerdicts.set(root, { passed: m?.[1] === '通过', sender: from, missing: !m, time: Date.now() })
+              finalVerdicts.set(root, { passed: (!msg.source.stopReason || msg.source.stopReason === 'completed') && m?.[1] === '通过', sender: from, missing: !m, time: Date.now() })
               verifierChildren.delete(from)
             }
           } else if (sid && requestedKind(messageText(msg)) === '最终验收') verifierChildren.add(sid)
@@ -235,13 +235,15 @@ export function apply(ctx, config) {
       if (role === 'root' && mode === 'low') lines.push('1 档：只可直派执行池。')
       if (visible(SPAWN) && depthOf(agent) < native.maxDepth()) {
         if (isMinimal(ctx, agent)) lines.push('极简模式已接入双池委派。subagent 的启动回执不表示完成；等待自动回传再汇总，不要重复派发。')
-        lines.push(config.failover.get() ? '额度不足时系统会自动在同池处理：零产出首步换同池备用模型；已产出工作的子代理会由插件拉起新的同池接力子代理续接原工单（最多 3 棒）并通知上级。收到接力提示后不要重派原工单；指定锁模时原样传递【固定模型】。' : '额度不足请报告，不要循环重试或跨池。')
+        const retry = mode==='economy' && config.gatewayRetry?.get()!=='off' && config.failover.get()
+        if (retry) lines.push('中转站 402：'+(config.gatewayRetry?.get()==='all'?'所有执行池路由':'仅经济首选路由')+'允许每张原工单先自动同模型新会话接力一次，不保证更换上游。同一路由 90 秒内两个不同子会话报 402 时暂停新派单，不中断在途代理。')
+        lines.push(config.failover.get() ? '其他额度恢复只用同池已授权备用。接力合计最多 3 棒；以接力通知为准，勿自行重试、重派或跨池。指定锁模时原样传递【固定模型】。' : '额度不足请报告，不要循环重试或跨池。')
         if (smart) lines.push(routingText(role, mode, config.strategy.get()))
         const selection = ctx.get('subagentModelSelection')
         const allowed = selection?.allowedRoutes() ?? (smart ? [] : [agent.model.current()])
         const keys = new Set(allowed.map(routeKey))
         const describe = tier => {
-          const rows=pools[tier].filter(r=>keys.has(routeKey(r)) && !recovery.cooling(agent,r))
+          const rows=recovery.available(agent,pools,tier,keys)
           const choice=smart && recovery.preferred(agent,pools,tier)
           return choice ? '首选 '+routeKey(choice)+'；同池备选 '+(rows.filter(r=>routeKey(r)!==routeKey(choice)).map(routeKey).join(', ')||'无') : rows.map(routeKey).join(', ')
         }
@@ -253,6 +255,7 @@ export function apply(ctx, config) {
           const routes=describe('low')
           lines.push('执行池（没有首选时按任务能力选择）：' + (routes || '无可选路由'))
           if (mode==='economy' && !routes) lines.push('执行池无可用授权路由：暂停执行，告知用户检查分组、授权或冷却状态；不要代做或改派。')
+          if (mode==='economy' && pools.low.filter(r=>keys.has(routeKey(r)) && !recovery.cooling(agent,r)).length === 1) lines.push('执行池仅一条可用路由，没有其他同池备用模型。无法接力时报告阻塞。')
           if (mode==='economy' && routes) lines.push('派执行池只需写 provider、model、description、prompt；reasoning_effort 由插件按目标模型实际支持的最高思考档位自动填入（如 max 或 high；不支持思考档位的模型不传），无需也不应自己猜档位。')
           if (mode==='economy' && routes) lines.push('给每个执行池子代理起简短唯一的 name（如 scene-world、qa-final）。子代理跑偏、超时或不再需要时，调用 interrupt_agent({agent:"<name>"}) 停止它；停止后其未完成工作不算交付，可另派新单。')
           if (mode==='economy' && routes) lines.push('主模型不读文件/截图、不自行验收。每个实现或返工批次完成后，另派新的执行池代理做【类型】最终验收只读工单；只有收到其【验收结论】通过才能 present 交付，不通过则派返工再验收。')
@@ -287,7 +290,7 @@ export function apply(ctx, config) {
         if (!agent || !applies(agent) || liveMode(config) !== 'economy' || depthOf(agent) !== 0) return ''
         const b = directorBlocks.get(agent)
         const lead = b ? '刚才你直接调用「' + [...b.names].slice(-3).join('、') + '」已被拦截（本回合 ' + b.count + ' 次）。不要换工具绕过，把该操作写成执行工单用 subagent 派给执行池。' : '当前处于经济主任模式。'
-        return lead + '实现、修改、命令、测试、浏览器和检索劳动都派执行池；子代理只交骨架或半成品时继续派完成/返工单。最终验收也派给执行池小模型，你只负责转呈其验收结论；未收到【验收结论】通过不能交付。子代理中途额度耗尽时插件会自动拉起同池接力子代理（最多 3 棒）续接原工单并通知你；收到接力提示后不要重派原工单，等接力子代理回执。'
+        return lead + '实现、修改、命令、测试、浏览器和检索劳动都派执行池；子代理只交骨架或半成品时继续派完成/返工单。最终验收也派给执行池小模型，你只负责转呈其验收结论；未收到【验收结论】通过不能交付。402 后插件可能正在接力，先等接力通知和回执，不要自行重派旧单。确认未能接力时汇总一次阻塞与在途任务，勿把其他工单的回执当成余额恢复。'
       } catch { return '' }
     },
   })

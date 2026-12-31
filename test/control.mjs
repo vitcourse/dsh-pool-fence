@@ -25,9 +25,11 @@ export async function run() {
   assert.equal(partial.ok, false); assert.equal(partial.value.rootStopped, true); assert.equal(partial.value.failed.length, 1)
   let route
   const routeCtx = { agents, subagents:{ ...subagents, interrupt: () => {} }, inject(deps, fn) { assert.deepEqual(deps, ['connection']); fn({ get: n => n === 'connection' ? { fetch:{ register: r => { route = r; return () => {} } } } : n === 'agents' ? agents : n === 'subagents' ? routeCtx.subagents : undefined, effect: fn => fn() }) } }
-  mountStopAll(routeCtx)
+  let cancelled
+  mountStopAll(routeCtx, owner => { cancelled = owner })
   assert.equal(route.path, STOP_ALL_PATH); assert.deepEqual(route.methods, ['POST']); assert.equal(route.requestBody, 'buffered')
   const response = await route.fetch({ json: async () => ({ sessionId:'root' }) })
+  assert.equal(cancelled.id, 'root')
   assert.equal(response.status, 200); const body = await response.json(); assert.equal(body.ok, true); assert.equal(body.value.sessionId, 'root')
   const bad = await route.fetch({ json: async () => ({ sessionId:'' }) }); assert.equal(bad.status, 400)
   return { stopped:3, rootStopped:true, childResolve:true, invalidRejected:true, partialFailureReported:true, route:STOP_ALL_PATH }

@@ -52,7 +52,7 @@ export async function run() {
         assert.equal(ns, id)
         if (gate) await gate
         if (rejected || rev !== state.revision) return false
-        assert.ok(['low,high', 'mode', 'enabledSessions','integrity','abortStalled','stallMinutes','failover','adaptive','strategy','performanceLow','economyLow'].includes(ops.map(op => op.path.join('.')).join(',')))
+        assert.ok(['low,high', 'mode', 'enabledSessions','integrity','abortStalled','stallMinutes','economyParallel','gatewayRetry','failover','adaptive','strategy','performanceLow','economyLow','lastLow','lastHigh'].includes(ops.map(op => op.path.join('.')).join(',')))
         for (const op of ops) { assert.equal(op.op, 'set'); state.value[op.path[0]] = op.value }
         writes++; state.revision++; return true
       },
@@ -229,6 +229,9 @@ export async function run() {
   await pref("平衡").props.onClick();assert.ok(modes()[4].props["aria-pressed"])
   await modes()[0].props.onClick();await pref("经济优先").props.onClick()
   const selected=JSON.stringify([b.provider,b.model])
+  assert.ok(select('高级池最后备用'))
+  await change('执行池最后备用',selected);assert.equal(state.value.lastLow,selected)
+  await change('执行池最后备用','');assert.equal(state.value.lastLow,'')
   await change("执行池首选",selected);assert.equal(state.value.economyLow,selected)
   await pref("性能优先").props.onClick();assert.equal(state.value.strategy,"performance")
   assert.equal(select("执行池首选").props.value,"")
@@ -242,9 +245,15 @@ export async function run() {
   assert.equal(checks().map(n=>n.props['aria-checked']).join(','),'true,true,true,false')
   await checks()[0].props.onClick();assert.equal(state.value.adaptive,false)
   await checks()[0].props.onClick();assert.equal(state.value.adaptive,true)
+  assert.equal(select('中转站 402 接力').props.value,'preferred')
+  await change('中转站 402 接力','all'); assert.equal(state.value.gatewayRetry,'all')
+  await change('中转站 402 接力','off'); assert.equal(state.value.gatewayRetry,'off')
   await checks()[1].props.onClick(); assert.equal(state.value.failover,false)
   await checks()[2].props.onClick(); assert.equal(state.value.integrity,false)
   await checks()[3].props.onClick(); assert.equal(state.value.abortStalled,true)
+  assert.equal(select('经济模式并发上限').props.value,'4')
+  await change('经济模式并发上限','8');assert.equal(state.value.economyParallel,'8')
+  await change('经济模式并发上限','1'); assert.equal(state.value.economyParallel,'1')
   await change('无进展预警','10')
   assert.equal(state.value.stallMinutes,'10')
   const stopView = draw(stopEntry.component, { sessionId: 'a' })

@@ -121,6 +121,10 @@ export async function run(requireDSH = createRequire(import.meta.url)) {
     qa.push({ type: 'tool/call', data: { name: 'read', arguments: JSON.stringify({ file_path: 'src/world.js' }) } })
     const qaPayload = { agent: qa, turn: 1, step: 3, config: kimi, reason: { kind: 'error', failure }, signal: new AbortController().signal, usage: { inputTokens: 9000, outputTokens: 200 } }
     await ctx.waterfall('agent/request-finish', qaPayload, () => Promise.resolve(undefined))
+    // DSH splices the failed child's settlement before subagent/end. A partial verdict cannot pass.
+    ctx.emit('session/event', root.session, { type: 'agent/inbox/spliced', data: { inserted: [{ source: { kind:'subagent-settled', senderSessionId:qa.id, stopReason:'error' }, content: [{ type:'text',text:'【验收结论】通过' }] }] } })
+    const premature = await ctx.get('tools').execute({agent:root,signal:new AbortController().signal,calls:[{type:'toolCall',id:'premature',name:'present',arguments:'{}'}]})
+    assert.equal(premature.results[0].result.isError, true)
     ctx.emit('subagent/end', { id: qa.id, runId: 'run-qa', stopReason: 'error' })
     await tick(); await tick()
     assert.equal(starts.length, 2, 'verifier relay also starts')

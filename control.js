@@ -3,7 +3,7 @@ export const STOP_ALL_PATH = '/api/dsh-pool-fence/stop-all'
 
 const validId = id => typeof id === 'string' && id.length > 0 && id.length <= 256 && id === id.trim() && !/[\x00-\x1f\x7f]/u.test(id)
 
-export async function stopSessionTree({ agents, subagents, sessionId, signal } = {}) {
+export async function stopSessionTree({ agents, subagents, sessionId, signal, onStop } = {}) {
   if (!validId(sessionId)) return { ok:false, error:{ code:'dsh-pool-fence/invalid-session', message:'缺少有效的会话 ID。' } }
   const list = typeof agents?.list === 'function' ? agents.list() : []
   let target = typeof agents?.get === 'function' ? agents.get(sessionId) : undefined
@@ -13,6 +13,7 @@ export async function stopSessionTree({ agents, subagents, sessionId, signal } =
   try { if (typeof subagents?.rootOf === 'function') root = subagents.rootOf(target) ?? target } catch { /* admission may not be complete */ }
   const rootId = root?.id ?? root?.session?.header?.id
   if (!rootId) return { ok:false, error:{ code:'dsh-pool-fence/no-root', message:'无法确定会话树的根代理。' } }
+  onStop?.(root)
   const ids = new Set()
   try {
     if (typeof subagents?.listDescendants === 'function') {
@@ -40,7 +41,7 @@ function json(value, status = 200) {
   return Response.json(value, { status, headers:{ 'cache-control':'no-store' } })
 }
 
-export function mountStopAll(ctx) {
+export function mountStopAll(ctx, onStop) {
   ctx.inject(['connection'], scope => {
     const connection = scope.get('connection')
     if (typeof connection?.fetch?.register !== 'function') return
@@ -52,7 +53,7 @@ export function mountStopAll(ctx) {
         try {
           let body
           try { body = await request.json() } catch { return json({ ok:false, error:{ code:'dsh-pool-fence/bad-json', message:'请求体不是合法 JSON。' } }, 400) }
-          const result = await stopSessionTree({ agents: scope.get('agents') ?? ctx.agents, subagents: scope.get('subagents') ?? ctx.subagents, sessionId: body?.sessionId })
+          const result = await stopSessionTree({ agents: scope.get('agents') ?? ctx.agents, subagents: scope.get('subagents') ?? ctx.subagents, sessionId: body?.sessionId, onStop })
           return json(result, result.ok ? 200 : 400)
         } catch (error) {
           return json({ ok:false, error:{ code:'dsh-pool-fence/stop-failed', message:'停止失败：' + String(error?.message ?? error) } }, 500)

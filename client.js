@@ -884,15 +884,15 @@ window.__ModuleLoader__.load({
         const authorized = new Set(allowed.map(key))
         const plan=planOf(settings.value)
         const smart=activePlan(settings.value)
-        function routeChoice(tier,label) {
-          const field=plan.id+(tier==='high'?'High':'Low'), saved=settings.value?.[field]||''
+        function routeChoice(tier,label,last=false) {
+          const field=(last?'last':plan.id)+(tier==='high'?'High':'Low'), saved=settings.value?.[field]||''
           const routes=(settings.value?.[tier]||[]).filter(r=>authorized.has(key(r)))
           const unavailable=saved && !routes.some(r=>key(r)===saved)
           return h('label',{className:'pf-routepick'},h('span',null,label),
             h('select',{'aria-label':label,value:saved,disabled:!!(locked||draft||duplicate||(!routes.length&&!saved)),
               onChange:e=>option(field,e.target.value)},
-              h('option',{value:''},routes.length?'按任务自动选择':'没有已授权的池内模型'),
-              unavailable && h('option',{disabled:true,value:saved},'原首选已不可用 · 按任务选择'),
+              h('option',{value:''},routes.length?(last?'不设置':'按任务自动选择'):'没有已授权的池内模型'),
+              unavailable && h('option',{disabled:true,value:saved},last?'原备用已不可用 · 已忽略':'原首选已不可用 · 按任务选择'),
               routes.map(r=>h('option',{key:key(r),value:key(r)},r.provider+' / '+r.model))))
         }
         const missing = [...assigned.keys()].filter(id => !authorized.has(id)).length
@@ -929,6 +929,7 @@ window.__ModuleLoader__.load({
         if (!native?.enabled) notices.push('请在「内置 → 子智能体」开启模型选择并授权所需路由。')
         else if (missing) notices.push(`${missing} 条池内路由未获原生显式选模授权。请在「内置 → 子智能体」勾选对应模型。`)
         if (economy && !current.low.some(r=>authorized.has(key(r)))) notices.push('经济优先没有可用的已授权执行池模型。请检查分组与授权，不会改派高级池。')
+        else if (economy && current.low.filter(r=>authorized.has(key(r))).length===1) notices.push('执行池只有一条已授权路由。同模型接力不保证换上游，建议再选一条独立额度的备用路由。')
         else if (!current.low.length && ['low', 'auto', 'chain'].includes(mode)) notices.push('执行池为空，无法派给执行池。')
         if (!current.high.length && ['high', 'auto', 'chain'].includes(mode)) notices.push('高级池为空，无法派给高级池。')
         if (adaptive && ['auto','chain'].includes(mode) && !current.high.some(r=>authorized.has(key(r)))) notices.push('无原生授权的高级模型。复杂任务需自行处理或报告阻塞，不会自动降到执行池。')
@@ -972,13 +973,23 @@ window.__ModuleLoader__.load({
             h('div',{className:'pf-rules'},
               h('div',null,h('b',null,directPlan?'主模型 · 负责人':'高级池'),h('span',null,directPlan?plan.lead:plan.high)),
               h('div',null,h('b',null,directPlan?'执行池 · 按工单执行':'执行池 · 仅限简单、可验收'),h('span',null,plan.low))),
-            h('div',{className:'pf-caption pf-muted'},directPlan?'主任模式：主模型只做初始计划和派单，不读文件、不看截图、不运行命令；最终验收也由执行池小模型独立完成（禁写改/跑命令）。子代理自动使用目标模型支持的最高思考档位（如 max/high，不支持则不传）。子代理中途额度耗尽时自动在同池拉起接力子代理（最多 3 棒）续接原工单。收到【验收结论】通过后才能交付，不通过则派返工再验收。主模型不轮询 list_agents，wait_agent 需长等待。主模型可用 interrupt_agent 停止子代理；对话标题栏有「停止全部」按钮。':'中等、复杂或待定任务不会降级。清单核对只做逐项比对，最终判断留在上级。'+(mode==='chain'?'3 档下主会话不直派执行池。':'')),
+            h('div',{className:'pf-caption pf-muted'},directPlan?'主任模式：主模型只做初始计划和派单，不读文件、不看截图、不运行命令；最终验收也由执行池小模型独立完成（禁写改/跑命令）。子代理自动使用目标模型支持的最高思考档位（如 max/high，不支持则不传）。中转站 402 可尝试同模型新会话接力一次，再用同池已授权备用，合计最多 3 棒。收到【验收结论】通过后才能交付，不通过则派返工再验收。主模型不轮询 list_agents，wait_agent 需长等待。主模型可用 interrupt_agent 停止子代理；对话标题栏有「停止全部」按钮。':'中等、复杂或待定任务不会降级。清单核对只做逐项比对，最终判断留在上级。'+(mode==='chain'?'3 档下主会话不直派执行池。':'')),
             h('details',{className:'pf-routebox'},h('summary',null,plan.label+' · 池内首选模型（可选）'),
               h('div',{className:'pf-routegrid'},!directPlan && routeChoice('high','高级池首选'),routeChoice('low','执行池首选')),
               h('div',{className:'pf-muted'},draft?'先保存或放弃分组修改，再选择首选模型。':directPlan?'经济优先只用已分组且已授权的执行池模型，无可用路由时报告阻塞。原高级池首选不参与。':'每种偏好独立保存，仅列已分组且已获原生授权的模型。未指定或冷却时按任务选择。'))),
+          h('h2', null, '最后备用模型'),
+          h('div',{className:'pf-box'},
+            h('div',{className:'pf-routegrid'},routeChoice('high','高级池最后备用',true),routeChoice('low','执行池最后备用',true)),
+            h('div',{className:'pf-caption pf-muted'},'每池可选一个，所有策略共用。只在同池没有其他可用授权模型时使用，优先级低于首选和普通备用。若与首选重复，按最后备用处理。经济模式仍不使用高级池。')),
           h('h2', null, '协作保护'),
           h('div', { className: 'pf-box' },
-            tick('额度不足时切换同池模型','failover',rescue,'仅限无输出、无工具执行的额度拒绝。最多切换一次，可能更换渠道并计费。锁定请用【固定模型】。'),
+            h('label',{className:'pf-row'},'经济模式并发上限', h('select',{'aria-label':'经济模式并发上限',value:settings.value?.economyParallel||'4',disabled:locked,onChange:e=>option('economyParallel',e.target.value)},
+              ['1','2','3','4','5','6','7','8','native'].map(v=>h('option',{key:v,value:v},v==='native'?'跟随原生':v+' 个')))),
+            h('div',{className:'pf-caption pf-muted'},'默认每个主会话同时派 4 个，按回执补位。经济模式下同一文件避免并写；终端命令或脚本写入不受文件互斥保护。'),
+            tick('额度不足时切换同池模型','failover',rescue,'允许自动同池接力或换模，可能更换渠道并产生费用。锁定模型请用【固定模型】。'),
+            h('label',{className:'pf-row'},'经济模式 · 中转站 402 接力', h('select',{'aria-label':'中转站 402 接力',value:settings.value?.gatewayRetry||'preferred',disabled:locked||!rescue,onChange:e=>option('gatewayRetry',e.target.value)},
+              [['preferred','仅经济首选'],['all','全部执行池路由'],['off','关闭同模型接力']].map(([v,t])=>h('option',{key:v,value:v},t)))),
+            h('div',{className:'pf-caption pf-muted'},'每张工单允许一次同模型新会话接力，不能保证更换上游。90 秒内两个不同子会话报 402 时暂停该路由。未选中的路由遇 402 即暂停；恢复后在主会话单独发送「继续」先试一单。'),
             tick('交接约束校验','integrity',strict,'逐层保留【必保】【验收】【原样】。回报还会核对原样值和带单位的数值。'),
             h('label',{className:'pf-row'},'无进展预警', h('select',{'aria-label':'无进展预警',value:settings.value?.stallMinutes||'5',disabled:locked,onChange:e=>option('stallMinutes',e.target.value)},
               ['3','5','10','20'].map(v=>h('option',{key:v,value:v},v+' 分钟')))),
